@@ -142,6 +142,10 @@ ports:
 expose: ["9000"]                              # proxy :9000 on the project network only
 ```
 
+## depends_on
+
+`depends_on` between Bouncer Services works; `stop` and `down` order follows it across proxies and replicas, so a dependent stops before both the proxy and the replicas of the Service it depends on.
+
 ## Rejected settings
 
 A Service runs a proxy plus several replicas, so settings that pin one container's identity are rejected:
