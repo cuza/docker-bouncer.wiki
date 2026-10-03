@@ -14,7 +14,7 @@ docker bouncer up [SERVICE…] [--pull always|missing|never] [--force-unlock] [-
 2. **Pull** the images it needs, before taking the lock (see [Configuration](Configuration#pulling-images)). Errors exit `2`.
 3. **Take the lock** `<project>-bouncer-lock`. If another run holds it, exit `1` with `bounce in progress by …`.
 4. **Converge plain services and proxies** through Compose, recreating only containers whose definition changed. Replicas are not touched here. If a proxy's own definition changed, it is recreated and a `Proxy definition changed: recreating` warning is shown first.
-5. **Bounce every Service in parallel.** For each one: start any stopped replicas, stamp a new revision only if the replica spec changed, wait up to a minute for the proxy's admin interface, then run the [planner loop](How-it-works#the-planner-and-runner) until the Service has converged or failed.
+5. **Bounce every Service in parallel.** For each one: start any stopped replicas, stamp a new revision only if the replica spec changed, wait up to a minute for the proxy's admin interface, re-apply the cluster settings in place if they changed (`Proxy config updated`), then run the [planner loop](How-it-works#the-planner-and-runner) until the Service has converged or failed.
 6. **Release the lock** and exit `0` if every Service converged, `1` if any failed.
 
 Running `up` twice with the same file is a no-op: no Service's spec hash changed, so each loop finds nothing to do.
@@ -135,7 +135,7 @@ The compose file is not changed. The next `up` sees that the running spec differ
 
 | Row | Steps |
 |---|---|
-| `Service api` | `Bouncing (k/N)` (k replicas of the new spec healthy), `Converged`, `Failed: <reason>`, warnings such as `Proxy definition changed: recreating` |
+| `Service api` | `Bouncing (k/N)` (k replicas of the new spec healthy), `Converged`, `Failed: <reason>`, `Proxy config updated`, warnings such as `Proxy definition changed: recreating` |
 | `Container <replica>` | Compose's `Creating`/`Started`, then `Listed`, `Healthy`; old ones `Draining`, `Stopped` (with the drain time), `Removed` |
 | `Lock <project>-bouncer-lock` | `Acquired`, `Released` (a warning if releasing fails) |
 

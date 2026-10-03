@@ -57,7 +57,7 @@ Ctrl-C and SIGTERM release the lock; a second Ctrl-C kills the process and may l
 Service api Proxy definition changed: recreating (interrupts traffic briefly)
 ```
 
-Something the proxy is built from changed, such as `proxy_image`, `ports:`, `expose:`, networks or aliases, `logging`, or `x-bouncer.healthcheck.uri`, or a new docker-bouncer version renders a different Envoy config. Compose recreates the proxy container before the bounce, so the Service is unreachable for the seconds Envoy takes to start and the replicas take to pass their first health check. Nothing else is lost: the replicas keep running and the new proxy's list is rebuilt by the same run. Make such changes in a quiet moment.
+Something the proxy is built from changed: `proxy_image`, `ports:`, `expose:`, the service name, networks or aliases, `logging`, or a new docker-bouncer version renders a different Envoy bootstrap or seed. Health check settings such as `x-bouncer.healthcheck.uri` are not part of the proxy's definition: they are written to the running proxy's cluster file and Envoy reloads them in place (`Proxy config updated`), see [How it works](How-it-works#the-envoy-config). Upgrading to the docker-bouncer version that introduced this recreates each proxy one last time, because the seed changed shape. Compose recreates the proxy container before the bounce, so the Service is unreachable for the seconds Envoy takes to start and the replicas take to pass their first health check. Nothing else is lost: the replicas keep running and the new proxy's list is rebuilt by the same run. Make such changes in a quiet moment.
 
 ## Port collisions
 

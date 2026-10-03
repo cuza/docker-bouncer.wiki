@@ -180,5 +180,5 @@ A Service bounces when the spec hash of its replica config differs from the `bou
 
 - a new image, command, environment variable, volume, label, healthcheck, resource limit and so on triggers a bounce;
 - changing `deploy.replicas` scales without one;
-- changing `x-bouncer` settings alone does not bounce (they take effect on the next bounce); changes that alter the proxy's own definition, such as `ports`, `proxy_image` or `healthcheck.uri`, recreate the proxy instead (see [Troubleshooting](Troubleshooting#proxy-definition-changed));
+- changing `x-bouncer` settings alone does not bounce (they take effect on the next bounce); `healthcheck.uri` is applied to the running proxy in place on the next `up`; changes that alter the proxy's own definition, such as `ports` or `proxy_image`, recreate the proxy instead (see [Troubleshooting](Troubleshooting#proxy-definition-changed));
 - keys loaded from an `env_file` are stripped from the spec before hashing, so **changing only a value inside an env file does not trigger a bounce**. Change something else (for example a label) to roll it out. See [How it works](How-it-works#env-files-and-secrets).
