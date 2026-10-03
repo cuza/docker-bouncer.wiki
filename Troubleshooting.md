@@ -11,7 +11,7 @@ On `1` from a failed bounce the old version is still serving: old replicas are o
 ## A new release never becomes healthy
 
 ```text
-12:04:31 api: demo-api-app-3: not healthy within bounce_health_timeout
+Service api Failed: demo-api-app-3 not healthy within bounce_health_timeout
 ```
 
 `up` removes every new replica that is not healthy and exits `1`; healthy new replicas and the remaining old ones keep serving. To find out why:
@@ -54,7 +54,7 @@ Ctrl-C and SIGTERM release the lock; a second Ctrl-C kills the process and may l
 ## Proxy definition changed
 
 ```text
-warning: api: proxy definition changed; recreating it interrupts traffic briefly
+Service api Proxy definition changed: recreating (interrupts traffic briefly)
 ```
 
 Something the proxy is built from changed, such as `proxy_image`, `ports:`, `expose:`, networks or aliases, `logging`, or `x-bouncer.healthcheck.uri`, or a new docker-bouncer version renders a different Envoy config. Compose recreates the proxy container before the bounce, so the Service is unreachable for the seconds Envoy takes to start and the replicas take to pass their first health check. Nothing else is lost: the replicas keep running and the new proxy's list is rebuilt by the same run. Make such changes in a quiet moment.

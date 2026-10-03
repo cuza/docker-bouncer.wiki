@@ -1,19 +1,19 @@
 Day-to-day use of the commands, and what to expect around interrupts, reboots and mistakes.
 
-All commands that read the compose file take the same global flags as Compose: `-f/--file`, `-p/--project-name`, `--project-directory`, `--profile`, `--env-file`.
+All commands that read the compose file take the same global flags as Compose: `-f/--file`, `-p/--project-name`, `--project-directory`, `--profile`, `--env-file`, plus `--progress` and `--timestamps` (see [Output and CI](#output-and-ci)).
 
 ## up
 
 ```sh
-docker bouncer up [SERVICE…] [--pull always|missing|never] [--force-unlock]
+docker bouncer up [SERVICE…] [--pull always|missing|never] [--force-unlock] [-d|--detach] [--wait]
 ```
 
-`up` is always detached. In order:
+`up` is always detached and always waits until every Service has converged or failed. There is no attached, log-streaming mode: a Ctrl-C there would stop the project, here it only stops the bounce. `-d/--detach` and `--wait` are accepted so `docker compose` habits and scripts work, and change nothing. In order:
 
 1. **Load and validate** the compose file and every `x-bouncer` block, and check that each SERVICE name exists. Errors exit `2`.
 2. **Pull** the images it needs, before taking the lock (see [Configuration](Configuration#pulling-images)). Errors exit `2`.
 3. **Take the lock** `<project>-bouncer-lock`. If another run holds it, exit `1` with `bounce in progress by …`.
-4. **Converge plain services and proxies** through Compose, recreating only containers whose definition changed. Replicas are not touched here. If a proxy's own definition changed, it is recreated and a warning is printed first.
+4. **Converge plain services and proxies** through Compose, recreating only containers whose definition changed. Replicas are not touched here. If a proxy's own definition changed, it is recreated and a `Proxy definition changed: recreating` warning is shown first.
 5. **Bounce every Service in parallel.** For each one: start any stopped replicas, stamp a new revision only if the replica spec changed, wait up to a minute for the proxy's admin interface, then run the [planner loop](How-it-works#the-planner-and-runner) until the Service has converged or failed.
 6. **Release the lock** and exit `0` if every Service converged, `1` if any failed.
 
@@ -105,7 +105,7 @@ docker bouncer undo [SERVICE] [--to-revision N]
 
 Bounces back to a stored revision. The restored config becomes a **new** revision (a copy), so history only grows and an undo can itself be undone.
 
-- **Without SERVICE**, undo targets every Service changed by the last `up` or `undo`: those whose current revision carries the newest up-id. Services on their first revision are skipped with `nothing to undo (first revision)`.
+- **Without SERVICE**, undo targets every Service changed by the last `up` or `undo`: those whose current revision carries the newest up-id. Services on their first revision are skipped with a `Nothing to undo: first revision` warning.
 - **With SERVICE**, only that Service. It must still be a Service in the compose file.
 - **`--to-revision N`** picks a stored revision; it must be in the history and not the current one. Default: the previous revision.
 - **Env files are re-read now.** Revisions store `env_file` paths, never their values, so the restored replicas get the files' current contents (current secrets). A required env file that no longer exists fails the undo.
@@ -113,10 +113,10 @@ Bounces back to a stored revision. The restored config becomes a **new** revisio
 - Images of the restored revision are pulled (when missing) before the lock is taken.
 - If another run changed the history between choosing the target and taking the lock, undo stops with `revisions changed while undo started; run it again`.
 
-After the bounce it prints, per Service:
+Before the bounce it shows, per Service, a warning such as:
 
 ```text
-api: revision 5 = copy of 3; the compose file still describes revision 4, the next up rolls forward
+Service api Revision 5 = copy of 3: the compose file still describes revision 4, the next up rolls forward
 ```
 
 The compose file is not changed. The next `up` sees that the running spec differs from the file and bounces forward again. To stay on the old version, change the file to match it.
@@ -128,6 +128,42 @@ The compose file is not changed. The next `up` sees that the running spec differ
 - `logs SERVICE [--follow] [--proxy] [-n/--tail N]`: all replicas of a Service, prefixed by container (`--proxy` for Envoy). For a plain service, its containers. `--tail` defaults to all lines. There is no `-f`; that is the global `--file`.
 - `config`: the derived project as YAML, starting with `# derived by docker bouncer; not loadable by plain docker compose` (the proxy entrypoint holds `$BOUNCER_*` variables that Compose would interpolate).
 - `pull [SERVICE…]`: pull every selected image and the proxy image; change nothing.
+
+## Output and CI
+
+`up`, `undo`, `pull`, `stop` and `down` report progress through Docker Compose's own display, so Compose's steps (pull, create, start, recreate, stop, remove) look exactly as they do in `docker compose`, and Bouncer's steps appear in the same block:
+
+| Row | Steps |
+|---|---|
+| `Service api` | `Bouncing (k/N)` (k replicas of the new spec healthy), `Converged`, `Failed: <reason>`, warnings such as `Proxy definition changed: recreating` |
+| `Container <replica>` | Compose's `Creating`/`Started`, then `Listed`, `Healthy`; old ones `Draining`, `Stopped` (with the drain time), `Removed` |
+| `Lock <project>-bouncer-lock` | `Acquired`, `Released` (a warning if releasing fails) |
+
+`--progress` picks the renderer, with Compose's names:
+
+| Mode | Output (stderr) |
+|---|---|
+| `auto` (default) | `tty` on a terminal, `plain` otherwise (CI logs, pipes) |
+| `tty` | Compose's live-updating block with spinners and timers |
+| `plain` | one line per event: `Service api Converged 2 replicas` |
+| `json` | one JSON object per line |
+| `quiet` | errors only |
+
+`--timestamps` prefixes each `plain` line with an RFC 3339 UTC time:
+
+```text
+2026-10-03T19:25:57.043Z Container demo-web-app-1 Draining
+2026-10-03T19:25:57.211Z Container demo-web-app-1 Stopped drained 100ms
+2026-10-03T19:25:57.485Z Service web Converged 2 replicas
+```
+
+`json` objects use Compose's JSON progress fields (`id`, `status` = `Working`/`Done`/`Warning`/`Error`, `text`, `details`) plus `time` (always), `project`, `service`, `replica` (for replica containers) and `message`:
+
+```json
+{"time":"2026-10-03T19:26:08.155745Z","project":"demo","service":"web","id":"Service web","status":"Done","text":"Converged","details":"2 replicas","message":"Converged 2 replicas"}
+```
+
+In CI, use `--progress plain --timestamps` for readable logs or `--progress json` to parse; the exit code alone tells the outcome (`0` converged, `1` failed, `2` configuration error, see [Troubleshooting](Troubleshooting#exit-codes)). `NO_COLOR` turns off colours, as in Compose.
 
 ## The lock and interrupts
 

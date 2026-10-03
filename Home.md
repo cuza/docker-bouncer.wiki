@@ -31,6 +31,6 @@ There is no control plane and no state store. Every run derives what it needs fr
 | [Configuration](Configuration) | Every `x-bouncer` key, ports, rejected settings, pulling, replica count |
 | [Bounce methods](Bounce-methods) | The four methods animated, surge and unavailable arithmetic, worked examples |
 | [Draining and health](Draining-and-health) | Envoy and Docker health checks, `min_task_uptime`, the health deadline, drain methods |
-| [Operations](Operations) | `up`, `stop`, `down`, `ps`, `ls`, `history`, `undo`, the lock, reboots |
+| [Operations](Operations) | `up`, `stop`, `down`, `ps`, `ls`, `history`, `undo`, the lock, reboots, output and CI |
 | [Troubleshooting](Troubleshooting) | Failed bounces, stuck locks, warnings, port collisions, exit codes, known gaps |
 | [How it works](How-it-works) | Derived services, labels, revisions, the Envoy config, the planner loop |
