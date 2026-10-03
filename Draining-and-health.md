@@ -77,7 +77,7 @@ If reading the connection count fails transiently, Bouncer logs it and keeps wai
 
 ### http
 
-Hooks let the app decide when it is safe to stop, the way PaaSTA's HTTP drain method does.
+Hooks let the app decide when it is safe to stop, the way [PaaSTA](https://github.com/yelp/paasta)'s HTTP drain method does.
 
 ```yaml
 drain_method: http
