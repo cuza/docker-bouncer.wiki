@@ -7,14 +7,10 @@ docker-bouncer is a Docker CLI plugin: a single binary in `~/.docker/cli-plugins
 Release assets are named `docker-bouncer-<os>-<arch>` for `linux` and `darwin`, `amd64` and `arm64`. Set `v` to a release tag and `bin` to your platform. On macOS use `shasum -a 256 -c` instead of `sha256sum -c`.
 
 ```sh
-v=vX.Y.Z; bin=docker-bouncer-linux-arm64
-mkdir -p ~/.docker/cli-plugins && (
-  cd ~/.docker/cli-plugins &&
-  curl -fsSLO https://github.com/cuza/docker-bouncer/releases/download/$v/$bin &&
-  curl -fsSLO https://github.com/cuza/docker-bouncer/releases/download/$v/SHA256SUMS &&
-  sha256sum -c --ignore-missing SHA256SUMS &&
-  mv $bin docker-bouncer && chmod +x docker-bouncer && rm SHA256SUMS
-)
+mkdir -p ~/.docker/cli-plugins
+curl -fsSL -o ~/.docker/cli-plugins/docker-bouncer \
+  "https://github.com/cuza/docker-bouncer/releases/latest/download/docker-bouncer-$(uname -s | tr A-Z a-z)-$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
+chmod +x ~/.docker/cli-plugins/docker-bouncer
 docker bouncer --help
 ```
 
