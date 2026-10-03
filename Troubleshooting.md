@@ -17,7 +17,7 @@ On `1` from a failed bounce the old version is still serving: old replicas are o
 `up` removes every new replica that is not healthy and exits `1`; healthy new replicas and the remaining old ones keep serving. To find out why:
 
 1. **Watch it come up.** Run `docker bouncer up` again and, in another terminal, `docker bouncer ps` (role `new`, Docker `HEALTH`) and `docker bouncer logs api --follow`.
-2. **Check the health path.** Envoy sends `GET <healthcheck.uri>` (default `/health`) to the **first** port in `ports:`/`expose:` and expects exactly `200`. A redirect, a `204`, or a health endpoint on another port fails. From a container on the same network:
+2. **Check the health path.** Envoy sends `GET <healthcheck.uri>` to the **first** port in `ports:`/`expose:`. With no `uri` it sends `GET /` and accepts any status below `500`; with a `uri` it accepts only `2xx`, so a redirect fails. A `5xx`, no answer, or a health endpoint on another port fails. From a container on the same network:
 
    ```sh
    docker run --rm --network demo_default curlimages/curl -si http://demo-api-app-3:8080/health

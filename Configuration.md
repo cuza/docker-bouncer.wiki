@@ -42,7 +42,7 @@ All problems in a service's block are collected and reported together. Any confi
 | `min_task_uptime` | duration | `10s` | Go duration, not negative |
 | `bounce_health_timeout` | duration | `300s` | Go duration, not negative |
 | `healthcheck.mode` | string | `http` | only `http` (or omitted) |
-| `healthcheck.uri` | string | `/health` | any path; empty keeps the default |
+| `healthcheck.uri` | string | unset: `GET /`, any status below 500 passes | any path; set, only `2xx` passes; empty keeps the default |
 | `drain_method` | string | `envoy` | one of `envoy`, `http`, `noop` |
 | `drain_method_params.delay` | duration | `60s` | Go duration, not negative |
 | `drain_method_params.drain` | HTTP call | none | required when `drain_method: http` |
@@ -89,7 +89,7 @@ Envoy's active health check on every replica:
 healthcheck: { mode: http, uri: /ready }
 ```
 
-Only `mode: http` exists. Envoy sends `GET <uri>` to each replica on the Service's [first port](#ports-and-expose) every second and expects `200`. This is independent of the Compose `healthcheck:` on the service, which stays on the replicas and is optional.
+Only `mode: http` exists. Envoy sends `GET <uri>` to each replica on the Service's [first port](#ports-and-expose) every second. With no `uri`, Envoy sends `GET /` and any status from `200` to `499` passes (the app is up and speaking HTTP; a `404` or `401` on `/` is fine, a `5xx` or no answer fails), so a service with no health endpoint works as is. With a `uri` set, only a `2xx` passes. This is independent of the Compose `healthcheck:` on the service, which stays on the replicas and is optional.
 
 ### drain_method and drain_method_params
 

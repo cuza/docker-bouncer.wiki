@@ -12,7 +12,7 @@ There is no control plane and no state store. Every run derives what it needs fr
 ## When to use it
 
 - You run one Docker host with Compose and want deploys that do not drop requests.
-- Your services speak HTTP and answer a health check path with `200`.
+- Your services speak HTTP (by default any non-`5xx` answer on `/` counts as healthy).
 - You want rollback (`undo`) and a record of what ran (`history`) without adding a database, an orchestrator or a registry of deployments.
 - You want the compose file to stay the source of truth: Bouncer never rewrites it.
 

@@ -86,7 +86,7 @@ Cluster settings (one cluster per container port):
 |---|---|
 | `type` | `STRICT_DNS`: endpoints are replica **container names**, re-resolved every 1s (IPv4 only), so a replica restarted with a new IP keeps receiving traffic |
 | `connect_timeout` | 1s |
-| health check | HTTP `GET <healthcheck.uri>` on the first port, every 1s, timeout 1s, unhealthy after 2 failures, healthy after 1 success; new hosts get no traffic until their first check passes |
+| health check | HTTP `GET <healthcheck.uri>` on the first port (no `uri`: `GET /`, `200`–`499` pass; `uri` set: `2xx` pass), every 1s, timeout 1s, unhealthy after 2 failures, healthy after 1 success; new hosts get no traffic until their first check passes |
 
 ### Talking to the proxy
 

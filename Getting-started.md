@@ -27,7 +27,7 @@ go build -o ~/.docker/cli-plugins/docker-bouncer .
 
 ## A first Service
 
-Any HTTP service becomes a Bouncer Service by adding an `x-bouncer` block. The app must answer `GET /health` with `200` on its first port (that path is configurable, see [Configuration](Configuration)).
+Any HTTP service becomes a Bouncer Service by adding an `x-bouncer` block. By default Envoy checks `GET /` on the first port and any status below `500` passes; set `healthcheck.uri` to check a health endpoint that must answer `2xx` (see [Configuration](Configuration#healthcheck)).
 
 ```yaml
 # demo/compose.yaml

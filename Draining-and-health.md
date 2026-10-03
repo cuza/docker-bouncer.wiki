@@ -8,9 +8,9 @@ Every replica in the proxy's list is health-checked by Envoy itself. The paramet
 
 | Parameter | Value |
 |---|---|
-| Request | `GET <x-bouncer.healthcheck.uri>` (default `/health`), HTTP/1.1 |
+| Request | `GET <x-bouncer.healthcheck.uri>` (default `/`), HTTP/1.1 |
 | Port | the Service's first port (first `ports:` entry, else first `expose:` entry) |
-| Expected status | `200` |
+| Expected status | `200`–`499` with no `uri` set; `2xx` when `uri` is set |
 | Interval | 1s |
 | Timeout | 1s |
 | Unhealthy after | 2 consecutive failures |
