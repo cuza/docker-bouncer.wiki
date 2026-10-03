@@ -24,7 +24,7 @@ Service api Failed: demo-api-app-3 not healthy within bounce_health_timeout
    ```
 
 3. **Check the Docker healthcheck**, if the service has one. A replica is not put behind Envoy until Docker reports it `healthy`, and Docker's default interval is 30s. `docker inspect --format '{{json .State.Health}}' demo-api-app-3` shows the last results.
-4. **Ask Envoy.** The proxy's admin interface listens on `127.0.0.1:9901` inside the proxy container (`19901` if the Service uses port 9901; the `bouncer.admin-port` label says which). The image has no curl, so use bash:
+4. **Ask Envoy.** The proxy's admin interface listens on `127.0.0.1:9901` inside the proxy container (`19901` if the Service uses port 9901; the `dev.cuza.bouncer.admin-port` label says which). The image has no curl, so use bash:
 
    ```sh
    docker exec demo-api-1 bash -c 'exec 3<>/dev/tcp/127.0.0.1/9901 &&

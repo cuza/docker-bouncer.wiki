@@ -20,7 +20,7 @@ services:
       healthcheck: { mode: http, uri: /health }
       drain_method: envoy
       drain_method_params: { delay: 95s }
-      history_max: 3
+      history_max: 100
 
   worker:
     image: registry/worker:1.4
@@ -48,7 +48,7 @@ All problems in a service's block are collected and reported together. Any confi
 | `drain_method_params.drain` | HTTP call | none | required when `drain_method: http` |
 | `drain_method_params.is_safe_to_kill` | HTTP call | none | required when `drain_method: http` |
 | `drain_method_params.stop_draining` | HTTP call | none | optional |
-| `history_max` | integer | `3` | `>= 0` |
+| `history_max` | integer | `100` | `0`..`1000` |
 | `proxy_image` | string | `envoyproxy/envoy:v1.39.1` | not validated; see below |
 
 Durations use Go syntax: `500ms`, `95s`, `5m`, `1h30m`. A bare number such as `60` is rejected.
@@ -116,6 +116,8 @@ Semantics, including when `stop_draining` is sent, are on [Draining and health](
 
 How many previous revisions are kept in the replicas' labels, in addition to the current one. `history` shows them and `undo --to-revision` can target them. `0` keeps none, so `undo` has nothing to go back to.
 
+The history label is also capped at 64 KiB. Typical revisions are tiny (100 that change only the image digest take about 5 KiB), but a service with large inline values (a big `environment:` value, a long command) can hit the budget first: then the oldest revisions are dropped until it fits, and `up`/`undo` warn `History trimmed: to N revisions (64 KiB label budget)`. See [How it works](How-it-works#revisions-live-in-labels).
+
 ### proxy_image
 
 The Envoy image for this Service's proxy. The default is pinned. A replacement must be based on the official Ubuntu-based `envoyproxy/envoy` image: the proxy's entrypoint, health check and Bouncer's admin calls run `bash` (with `/dev/tcp`), `cat`, `grep`, `mv`, `mkdir` and `printf` inside it, so distroless variants do not work. The lock container is created from the proxy image of the first Service in name order.
@@ -176,7 +178,7 @@ Network aliases are allowed: they move to the proxy, so clients resolve them to 
 
 ## What triggers a bounce
 
-A Service bounces when the spec hash of its replica config differs from the `bouncer.spec-hash` label of the running replicas. The spec is the service minus `ports:`, network aliases, `x-bouncer`, the replica count and Bouncer's own labels. So:
+A Service bounces when the spec hash of its replica config differs from the `dev.cuza.bouncer.spec-hash` label of the running replicas. The spec is the service minus `ports:`, network aliases, `x-bouncer`, the replica count and Bouncer's own labels. So:
 
 - a new image, command, environment variable, volume, label, healthcheck, resource limit and so on triggers a bounce;
 - changing `deploy.replicas` scales without one;

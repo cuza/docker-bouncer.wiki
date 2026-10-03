@@ -95,7 +95,7 @@ REVISION   TIME                   IMAGE                UP-ID
 1          2026-10-03T12:00:00Z   registry/api:2.0     20261003T120000Z
 ```
 
-The current revision (marked `*`) and up to `history_max` earlier ones, newest first, read from the labels of a running replica. Without a running replica there is no history to show.
+The current revision (marked `*`) and up to `history_max` (default 100) earlier ones, newest first, read from the labels of a running replica. The history label is capped at 64 KiB; services with large specs may keep fewer (see [history_max](Configuration#history_max)). Without a running replica there is no history to show.
 
 ## undo
 
@@ -107,7 +107,7 @@ Bounces back to a stored revision. The restored config becomes a **new** revisio
 
 - **Without SERVICE**, undo targets every Service changed by the last `up` or `undo`: those whose current revision carries the newest up-id. Services on their first revision are skipped with a `Nothing to undo: first revision` warning.
 - **With SERVICE**, only that Service. It must still be a Service in the compose file.
-- **`--to-revision N`** picks a stored revision; it must be in the history and not the current one. Default: the previous revision.
+- **`--to-revision N`** picks a stored revision; it must be in the history (by default the last 100) and not the current one. Default: the previous revision.
 - **Env files are re-read now.** Revisions store `env_file` paths, never their values, so the restored replicas get the files' current contents (current secrets). A required env file that no longer exists fails the undo.
 - **The replica count is the file's current `deploy.replicas`**, and the bounce uses the Service's current `x-bouncer` settings.
 - Images of the restored revision are pulled (when missing) before the lock is taken.
@@ -167,7 +167,7 @@ In CI, use `--progress plain --timestamps` for readable logs or `--progress json
 
 ## The lock and interrupts
 
-`up` and `undo` hold a per-project lock: a container named `<project>-bouncer-lock`, created from the proxy image with the labels `bouncer.role=lock` and `bouncer.lock-owner=user@host pid N`, and **never started**. Docker's unique container names make creating it atomic, so a second run fails with:
+`up` and `undo` hold a per-project lock: a container named `<project>-bouncer-lock`, created from the proxy image with the labels `dev.cuza.bouncer.role=lock` and `dev.cuza.bouncer.lock-owner=user@host pid N`, and **never started**. Docker's unique container names make creating it atomic, so a second run fails with:
 
 ```text
 bounce in progress by alice@host pid 4242 since 2026-10-03T12:00:00Z (use --force-unlock if it is gone)

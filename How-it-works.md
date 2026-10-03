@@ -27,27 +27,31 @@ Consequences:
 
 ## Labels
 
+Every label Bouncer sets starts with `dev.cuza.bouncer.` (reverse DNS, like Compose's `com.docker.compose.*`).
+
 | Label | On | Content |
 |---|---|---|
-| `bouncer.managed` | proxy, replicas | `true` |
-| `bouncer.role` | proxy, replicas, lock | `proxy`, `replica` or `lock` |
-| `bouncer.service` | proxy, replicas | the Service name `S` |
-| `bouncer.admin-port` | proxy | Envoy's admin port inside the container (9901, or 19901 if 9901 is a service port) |
-| `bouncer.revision` | replicas | per-Service revision number, increasing from 1 |
-| `bouncer.spec` | replicas | base64(gzip(JSON of the normalised `S-app` config)) |
-| `bouncer.spec-hash` | replicas | first 16 hex digits of the SHA-256 of that JSON; the change detector |
-| `bouncer.history` | replicas | base64(gzip(JSON list of the previous `history_max` revisions, each with its spec)) |
-| `bouncer.up-id` | replicas | ID of the `up`/`undo` run that created the revision (its UTC start time) |
-| `bouncer.time` | replicas | when the revision was created (RFC 3339, UTC) |
-| `bouncer.lock-owner` | lock | `user@host pid N` of the run holding the lock |
+| `dev.cuza.bouncer.managed` | proxy, replicas | `true` |
+| `dev.cuza.bouncer.role` | proxy, replicas, lock | `proxy`, `replica` or `lock` |
+| `dev.cuza.bouncer.service` | proxy, replicas | the Service name `S` |
+| `dev.cuza.bouncer.admin-port` | proxy | Envoy's admin port inside the container (9901, or 19901 if 9901 is a service port) |
+| `dev.cuza.bouncer.revision` | replicas | per-Service revision number, increasing from 1 |
+| `dev.cuza.bouncer.spec` | replicas | base64(gzip(JSON of the normalised `S-app` config)) |
+| `dev.cuza.bouncer.spec-hash` | replicas | first 16 hex digits of the SHA-256 of that JSON; the change detector |
+| `dev.cuza.bouncer.history` | replicas | base64(gzip(JSON list of the previous revisions, newest first, each `{revision, time, up_id, spec}` with the spec as plain JSON)), at most `history_max` entries and 64 KiB |
+| `dev.cuza.bouncer.up-id` | replicas | ID of the `up`/`undo` run that created the revision (its UTC start time) |
+| `dev.cuza.bouncer.time` | replicas | when the revision was created (RFC 3339, UTC) |
+| `dev.cuza.bouncer.lock-owner` | lock | `user@host pid N` of the run holding the lock |
 
 ## Revisions live in labels
 
-Like Helm keeps each release in a Secret, Bouncer keeps each revision of a Service in its replicas' labels. When `up` finds that the file's replica config hashes differently from the running replicas' `bouncer.spec-hash`, it stamps the new replicas with:
+Like Helm keeps each release in a Secret, Bouncer keeps each revision of a Service in its replicas' labels. When `up` finds that the file's replica config hashes differently from the running replicas' `dev.cuza.bouncer.spec-hash`, it stamps the new replicas with:
 
 - the next revision number,
-- the normalised config (`bouncer.spec`),
-- the previous revision plus its history, trimmed to `history_max` (`bouncer.history`).
+- the normalised config (`dev.cuza.bouncer.spec`),
+- the previous revision plus its history, trimmed to `history_max` and to a 64 KiB label (`dev.cuza.bouncer.history`).
+
+The whole history is one gzip stream of plain JSON specs, so consecutive revisions that differ in one field compress against each other: 100 revisions where only the image digest changes take about 5 KiB. If the encoded history would exceed 64 KiB, the oldest revisions are dropped until it fits and `up`/`undo` warn `History trimmed: to N revisions (64 KiB label budget)`.
 
 Every replica of a revision carries the full record, so any running replica can answer `history` and `undo`, and nothing outside Docker needs backing up. The flip side: `down` deletes the history with the containers.
 
@@ -105,7 +109,7 @@ The Envoy image has `bash` but no `curl`, so every call is a `docker exec` into 
 Each Service's bounce is a loop: **observe → plan → act**, until done or failed. Services bounce in parallel, one loop each.
 
 - **Observe:** the Service's replicas from Docker (running, Docker health, created and started times, labels, IPs) and Envoy's per-replica health from `/clusters`. The runner adds what it tracks during the run: since when each replica has been healthy, and the list it last wrote.
-- **Plan:** a pure function, `bounce.Plan`, returns one step from that snapshot. Replicas whose `bouncer.spec-hash` equals the desired one are *new*, the rest *old*. Rules, first match wins:
+- **Plan:** a pure function, `bounce.Plan`, returns one step from that snapshot. Replicas whose `dev.cuza.bouncer.spec-hash` equals the desired one are *new*, the rest *old*. Rules, first match wins:
   1. A new replica past its [health deadline](Draining-and-health#bounce_health_timeout) and not healthy → **fail**.
   2. An old replica that is not running → **drain** it (remove at once).
   3. Envoy's list differs from the set of *listable* replicas (running, and Docker-healthy if they have a healthcheck) → **set the list**. This re-adds a half-drained replica after a killed run and adds new replicas as they start.
