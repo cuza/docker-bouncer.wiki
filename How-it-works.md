@@ -77,6 +77,8 @@ Listener and route settings:
 | `retry_on` | `connect-failure,refused-stream,reset-before-request` | retries only requests that never reached the app, so they are safe to retry |
 | `num_retries` | `3`, preferring a different replica each time | a replica that just stopped is skipped |
 | `validate_clusters` | `false` | routes may name clusters before the cluster file defines them |
+| `use_remote_address`, `xff_num_trusted_hops` | `true`, `1` | the caller's address is appended to `X-Forwarded-For`; an incoming `X-Forwarded-Proto` is kept (see [Troubleshooting](Troubleshooting#what-the-app-sees-x-forwarded-for-and-the-client-address)) |
+| `preserve_external_request_id` | `true` | an incoming `x-request-id` is kept |
 
 Cluster settings (one cluster per container port):
 

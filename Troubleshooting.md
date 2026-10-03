@@ -84,16 +84,19 @@ Bouncer writes the replica list into the proxy and waits for Envoy to confirm it
 - **Only `deploy.replicas` changed.** That scales without a bounce, by design.
 - **`up SERVICE` named a different Service.** Only named Services are bounced.
 
-## Clients see the proxy's address, not theirs (no X-Forwarded-For)
+## What the app sees: X-Forwarded-For and the client address
 
-The proxy does not append `X-Forwarded-For` today: Envoy runs with its default `use_remote_address: false`, so it neither adds the client's address nor rewrites the header. What the app sees:
+The TCP peer of every request is the proxy container. The proxy passes the caller on in headers:
 
-- the TCP peer is the proxy container;
-- `X-Forwarded-For` and `X-Forwarded-Proto` sent by the client (or by a load balancer in front) pass through unchanged;
+- `X-Forwarded-For`: Envoy appends the address it received the connection from, after any chain the caller sent (`203.0.113.7` in, `203.0.113.7,<caller>` out);
+- `X-Forwarded-Proto`: kept when the caller sends it (a TLS-terminating proxy in front sends `https`), otherwise set to `http`;
 - `Host` is preserved;
-- Envoy adds an `x-request-id` header.
+- `x-request-id` is kept when the caller sends one, otherwise Envoy adds one;
+- `x-envoy-*` control headers from callers (such as `x-envoy-retry-on`) are ignored.
 
-If you need the client address, put a reverse proxy that sets `X-Forwarded-For` in front of the Service. Appending `X-Forwarded-For` in the proxy itself is planned.
+For host-published ports the address Envoy sees is often the Docker network's gateway rather than the real client: Docker's userland proxy (and Docker Desktop or OrbStack port forwarding) opens a new connection from inside the network. To get the real client address, put a reverse proxy that sets `X-Forwarded-For` in front; its address is appended after it.
+
+The proxy trusts one hop: a caller that reaches the published port directly can also set `X-Forwarded-Proto` and the earlier `X-Forwarded-For` entries, so the app should trust only the last entry unless a proxy in front controls those headers.
 
 ## `docker compose` and Bouncer disagree
 
