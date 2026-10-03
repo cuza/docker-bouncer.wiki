@@ -1,0 +1,124 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/cuza/docker-bouncer/main/docs/how-it-works.svg" width="720" alt="Animation: the api proxy (Envoy) sends traffic to replica api-app-1 running v1. A new replica api-app-2 running v2 starts, becomes healthy and joins Envoy's list; api-app-1 is taken off the list, finishes its in-flight requests and is removed.">
+</p>
+
+Two things the picture does not show:
+
+- `docker bouncer` drives each proxy through `docker exec`: it rewrites the proxy's cluster list (which replicas Envoy may send traffic to) and reads Envoy's health and connection state. Nothing listens on the host for it.
+- While an `up` or `undo` runs, the project's lock container `<project>-bouncer-lock` exists. It is created but never started; its unique name is the mutex.
+
+There is no state store. Every run derives what it needs from three sources: the compose file, container labels, and Envoy's live view.
+
+## Derived services
+
+For each Bouncer Service `S` the project is transformed in memory (`docker bouncer config` prints the result; the compose file is never rewritten):
+
+| Derived service | Gets | Does not get |
+|---|---|---|
+| `S` (the proxy) | `proxy_image`, `S`'s `ports:`, `expose:`, networks **with their aliases**, `logging`, `pull_policy`, `profiles`; `restart: unless-stopped`; a health check on Envoy's `/ready`; the generated Envoy config | `S`'s image, environment, volumes, labels, `depends_on` and everything else |
+| `S-app` (the replicas) | everything else from `S`: image, command, environment, `env_file`, volumes, labels, `healthcheck`, `depends_on`, `restart`, resources, `expose:` | `ports:`, network aliases, `x-*` extensions |
+
+Consequences:
+
+- Clients reach `S` exactly as they did under plain Compose: the same name, ports and aliases now resolve to Envoy.
+- Another service's `depends_on: { S: { condition: service_healthy } }` waits for the proxy to be ready, not for the replicas.
+- Labels you put on `S` (for example for a reverse proxy in front) land on the replicas, not the proxy.
+- Containers are named as Compose names them: the proxy `<project>-S-1`, the replicas `<project>-S-app-<n>`.
+
+## Labels
+
+| Label | On | Content |
+|---|---|---|
+| `bouncer.managed` | proxy, replicas | `true` |
+| `bouncer.role` | proxy, replicas, lock | `proxy`, `replica` or `lock` |
+| `bouncer.service` | proxy, replicas | the Service name `S` |
+| `bouncer.admin-port` | proxy | Envoy's admin port inside the container (9901, or 19901 if 9901 is a service port) |
+| `bouncer.revision` | replicas | per-Service revision number, increasing from 1 |
+| `bouncer.spec` | replicas | base64(gzip(JSON of the normalised `S-app` config)) |
+| `bouncer.spec-hash` | replicas | first 16 hex digits of the SHA-256 of that JSON; the change detector |
+| `bouncer.history` | replicas | base64(gzip(JSON list of the previous `history_max` revisions, each with its spec)) |
+| `bouncer.up-id` | replicas | ID of the `up`/`undo` run that created the revision (its UTC start time) |
+| `bouncer.time` | replicas | when the revision was created (RFC 3339, UTC) |
+| `bouncer.lock-owner` | lock | `user@host pid N` of the run holding the lock |
+
+## Revisions live in labels
+
+Like Helm keeps each release in a Secret, Bouncer keeps each revision of a Service in its replicas' labels. When `up` finds that the file's replica config hashes differently from the running replicas' `bouncer.spec-hash`, it stamps the new replicas with:
+
+- the next revision number,
+- the normalised config (`bouncer.spec`),
+- the previous revision plus its history, trimmed to `history_max` (`bouncer.history`).
+
+Every replica of a revision carries the full record, so any running replica can answer `history` and `undo`, and nothing outside Docker needs backing up. The flip side: `down` deletes the history with the containers.
+
+Normalising removes what should not trigger a bounce: `ports:`, network aliases, `x-*` extensions, the replica count (`deploy.replicas`/`scale`), Bouncer's own revision labels, and every key loaded from an `env_file`. Every other field, including your labels, is part of the spec.
+
+### Env files and secrets
+
+Each key defined in a service's `env_file`s is removed from the stored environment, whatever its value, and so is an explicit `environment:` entry with the same key. The stored spec keeps the `env_file` paths (and whether each is required). When `undo` restores a revision it reads those files again, resolving variables against the project environment as Compose does, so an undone replica gets the **current** secrets rather than ones frozen in a label.
+
+Two consequences:
+
+- Changing only a value inside an env file does not change the spec hash, so it does not trigger a bounce.
+- Values written directly under `environment:` (including ones interpolated from `.env` or the shell) are stored in the labels as they are. Keep secrets in `env_file`s.
+
+## The Envoy config
+
+The proxy runs the stock Envoy image with its config passed inline through two environment variables, so nothing is written on the host:
+
+- `BOUNCER_BOOTSTRAP`, the static config: one listener on `0.0.0.0:<port>` per distinct container port, each routing every request to a cluster `port-<port>`; the admin interface on `127.0.0.1:<admin port>`; clusters loaded from the file `/etc/bouncer/dyn/cds.json`, with its directory watched for changes. It never names a replica, so it changes only when the proxy's own definition does.
+- `BOUNCER_CDS`, the initial cluster file. The entrypoint writes it only if the file does not exist yet, so a restarted proxy keeps the last list Bouncer wrote. It points at the replica service name `S-app` until the first run writes real replica names.
+
+Listener and route settings:
+
+| Setting | Value | Why |
+|---|---|---|
+| route `timeout` | `0s` (none) | long requests are not cut by the proxy |
+| `retry_on` | `connect-failure,refused-stream,reset-before-request` | retries only requests that never reached the app, so they are safe to retry |
+| `num_retries` | `3`, preferring a different replica each time | a replica that just stopped is skipped |
+| `validate_clusters` | `false` | routes may name clusters before the cluster file defines them |
+
+Cluster settings (one cluster per container port):
+
+| Setting | Value |
+|---|---|
+| `type` | `STRICT_DNS`: endpoints are replica **container names**, re-resolved every 1s (IPv4 only), so a replica restarted with a new IP keeps receiving traffic |
+| `connect_timeout` | 1s |
+| health check | HTTP `GET <healthcheck.uri>` on the first port, every 1s, timeout 1s, unhealthy after 2 failures, healthy after 1 success; new hosts get no traffic until their first check passes |
+
+### Talking to the proxy
+
+The Envoy image has `bash` but no `curl`, so every call is a `docker exec` into the proxy:
+
+- **Writing the list:** the new cluster file is written to a temporary file and renamed over `cds.json`, which Envoy picks up through the watched directory. Bouncer then polls the admin counters `cluster_manager.cds.update_success` and `update_rejected` and returns only once Envoy applied the update (or fails if it was rejected or not applied within 10s). So a drain never starts before routing changed.
+- **Reading health:** `GET /clusters` on the admin port, spoken as HTTP/1.1 over bash's `/dev/tcp` (Envoy's admin answers HTTP/1.0 with `426`). A replica is healthy only if it is healthy in every cluster.
+- **Counting connections** for `drain_method: envoy`: `cat /proc/net/tcp`, counting `ESTABLISHED` sockets to the replica's IPs on the Service's ports.
+- **HTTP drain hooks:** sent from the proxy to `<replica name>:<first port>` the same way.
+- The proxy's own Docker health check sends `GET /ready` to the admin port and expects `LIVE`, every 5s.
+
+## The planner and runner
+
+Each Service's bounce is a loop: **observe → plan → act**, until done or failed. Services bounce in parallel, one loop each.
+
+- **Observe:** the Service's replicas from Docker (running, Docker health, created and started times, labels, IPs) and Envoy's per-replica health from `/clusters`. The runner adds what it tracks during the run: since when each replica has been healthy, and the list it last wrote.
+- **Plan:** a pure function, `bounce.Plan`, returns one step from that snapshot. Replicas whose `bouncer.spec-hash` equals the desired one are *new*, the rest *old*. Rules, first match wins:
+  1. A new replica past its [health deadline](Draining-and-health#bounce_health_timeout) and not healthy → **fail**.
+  2. An old replica that is not running → **drain** it (remove at once).
+  3. Envoy's list differs from the set of *listable* replicas (running, and Docker-healthy if they have a healthcheck) → **set the list**. This re-adds a half-drained replica after a killed run and adds new replicas as they start.
+  4. No old replicas left: more than N new → **drain** the least healthy surplus one; fewer than N → **start** one; all N healthy → **done**; else **wait**.
+  5. Capacity allows losing an old replica (see [Bounce methods](Bounce-methods#surge-and-unavailable)) → **drain** it, those not serving first, then oldest first.
+  6. Fewer than N new and the surge allows → **start** one more.
+  7. Otherwise → **wait**.
+- **Act:** *start* runs Compose for `S-app` with the new replica count, never recreating existing replicas; *drain* takes the replica off the list and applies the [drain method](Draining-and-health#drain-methods), then stops and removes it through the Docker API; *wait* returns on the project's next container event (create, start, die, stop, destroy, health status) or after a second.
+
+Because every pass starts from what is actually running, a run can be interrupted at any point and the next `up` carries on from there. The [animations](Bounce-methods) are produced by running this same `bounce.Plan` against a simulated world.
+
+## Regenerating the animations
+
+The four `docs/bounce-<method>.svg` files are generated from the planner:
+
+```sh
+go run ./docs/animations
+```
+
+Run it from the repository root after changing `internal/bounce`. It writes only those four files; `docs/how-it-works.svg` (the animation at the top of this page) is drawn by hand and left alone.
