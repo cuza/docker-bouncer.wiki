@@ -1,7 +1,7 @@
 **docker-bouncer** is a Docker CLI plugin that gives Compose services two things Compose lacks on a single host:
 
 - **Services**, in the Kubernetes sense: a stable address (the service's name, ports and network aliases) served by an Envoy proxy that sends traffic only to healthy replicas.
-- **Bounces**, in the PaaSTA sense: rolling replacements of those replicas that start the new version, gate it on health, and drain the old one, with four [bounce methods](Bounce-methods).
+- **Bounces**, in the [PaaSTA](https://github.com/yelp/paasta) sense: rolling replacements of those replicas that start the new version, gate it on health, and drain the old one, with four [bounce methods](Bounce-methods).
 
 There is no control plane and no state store. Every run derives what it needs from the compose file, container labels and Envoy's live view. Each revision of a Service is kept in its replicas' labels, which is where `history` and `undo` read it.
 
