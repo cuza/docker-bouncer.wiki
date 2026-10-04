@@ -106,6 +106,10 @@ Bouncer writes the replica list into the proxy and waits for Envoy to confirm it
 
 `Skipped: no invocation recorded; run docker bouncer up once`: the project's replicas were created before Bouncer recorded how `up` loaded the project. Run `docker bouncer up` once (with your usual `-f`, `--env-file` and `--profile`); the replicas it creates carry the invocation, and `refresh` takes it from there. An `up` that finds nothing to change creates no replicas, so make it bounce once (the upgrade to this version does, through image pinning).
 
+## refresh: the recorded invocation loads another project
+
+`Failed: the recorded invocation loads project other, not shop; run docker bouncer up for shop once`: the compose files the last `up` recorded now load under another project name (a top-level `name:` changed, or labels were copied by hand). refresh fails that project before locking, pulling or bouncing anything. Run `up` for the project once to record a current invocation.
+
 ## refresh: values from the shell are not replayed
 
 `Not set in the env files: TAG; values from the shell at the last up are not replayed; put them in an env file`: the compose files use a variable, with no default, that neither the recorded `--env-file`s nor the project's `.env` set. At `up` it came from your shell; cron's shell doesn't have it. Put it in the project's `.env` or an env file you pass to `up`, then run `up` once so the invocation records that file.
