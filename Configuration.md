@@ -194,7 +194,7 @@ Replicas get the service's `volumes:` as written. A **named volume** (`data:/var
 
 ## Profiles
 
-A Service may have `profiles:`. `up --profile x` starts and bounces it; an `up` without that profile leaves it alone, neither starting nor bouncing it. `ps` and `stop` see its proxy and replicas whether or not the profile is active, and `down` removes every service of the project, active profile or not, like `docker compose down` with every profile enabled.
+A Service may have `profiles:`. `up --profile x` starts and bounces it; an `up` without that profile leaves it alone, neither starting nor bouncing it. `ps` and `stop` see its proxy and replicas whether or not the profile is active, and `down` removes its proxy and replicas even without that profile, so none is left holding a port. Plain services in an inactive profile are left running by `down`, as `docker compose down` does; `down --profile x` (or `--profile "*"`) removes them too.
 
 ## Pulling images
 
