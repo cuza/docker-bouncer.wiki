@@ -4,9 +4,11 @@
 |---|---|
 | `0` | Converged (or nothing to do) |
 | `1` | A bounce failed, the lock is held, the run was interrupted, `undo` had nothing to undo, or Docker/Compose returned an error |
-| `2` | Configuration, validation or pull error, an unknown SERVICE name, or a bad flag; nothing changed |
+| `2` | Configuration, validation or pull error, an unknown SERVICE or PROJECT name, a bad flag, or a project format this CLI can't safely change; nothing changed |
 
 On `1` from a failed bounce the old version is still serving: old replicas are only drained as new ones become happy.
+
+`refresh` and `migrate` handle projects one by one: `0` when every project succeeded, was up to date or was skipped, `1` when one failed.
 
 ## A new release never becomes healthy
 
@@ -99,6 +101,34 @@ envoy did not apply the cluster update for api within 10s
 Bouncer writes the replica list into the proxy and waits for Envoy to confirm it. If Envoy rejects it or does not apply it within 10 seconds, the bounce stops before draining anything and `up` exits `1`. Look at `docker bouncer logs api --proxy`. A custom `proxy_image` that is not the official Ubuntu-based Envoy image is the usual cause.
 
 `proxy not ready` means the proxy's admin interface did not answer within a minute of the run starting; check the proxy logs and that the container is running.
+
+## refresh: no invocation recorded
+
+`Skipped: no invocation recorded; run docker bouncer up once`: the project's replicas were created before Bouncer recorded how `up` loaded the project. Run `docker bouncer up` once (with your usual `-f`, `--env-file` and `--profile`); the replicas it creates carry the invocation, and `refresh` takes it from there. An `up` that finds nothing to change creates no replicas, so make it bounce once (the upgrade to this version does, through image pinning).
+
+## refresh: values from the shell are not replayed
+
+`Not set in the env files: TAG; values from the shell at the last up are not replayed; put them in an env file`: the compose files use a variable, with no default, that neither the recorded `--env-file`s nor the project's `.env` set. At `up` it came from your shell; cron's shell doesn't have it. Put it in the project's `.env` or an env file you pass to `up`, then run `up` once so the invocation records that file.
+
+## refresh holds a Service after undo
+
+`Service api Held at revision 3 by undo; run docker bouncer up to resume`: the last revision came from `undo`, and `refresh` won't bounce it back to what the file describes. Run `docker bouncer up` when you want to roll forward. If you changed the file to match the undone revision, `up` finds nothing to change and the hold stays until an `up` creates replicas (a bounce, or a scale-up: the newest replica's invocation is the one that counts).
+
+## The project's format is newer than this CLI
+
+`project shop: format 2.0 from bouncer v1.0.0 is newer than this CLI (v0.3.0) can safely change; upgrade docker-bouncer, or pass --ignore-format`: a newer Bouncer stored the project in a format this one could misread. `up` and `undo` refuse with exit 2; `refresh` fails that project (exit 1) and goes on with the others; `ps`, `history`, `logs`, `ls`, `stop` and `down` work with a warning. Upgrade docker-bouncer. `--ignore-format` overrides the refusal, at your own risk. A newer *minor* format is fine: it only gets a warning.
+
+## The project's format label is not understood
+
+`project shop: format "2-beta" from bouncer v1.0.0 is not one this CLI understands; upgrade docker-bouncer, or pass --ignore-format`: the format label isn't `MAJOR.MINOR` as this CLI knows it, so it is treated as newer: the same refusals and warnings as a newer major, and `migrate` refuses it.
+
+## The project's format is no longer read
+
+`project shop: format 0.4 is no longer read by this CLI; run docker bouncer down with bouncer v0.1.0, then up with this one`: this CLI dropped reading that format. Take the project down with the version named, then `up` with this one (this deletes its revision history). `ls` and the other commands give this advice instead of the migrate hint: `migrate` can't read that format either.
+
+## is at format none, run docker bouncer migrate
+
+`project shop is at format none, this CLI writes 1.0; run docker bouncer migrate shop` (a warning): the project was deployed by an older Bouncer. Everything keeps working; `docker bouncer migrate shop` re-bounces it once, with no downtime, so its replicas carry the current format.
 
 ## A moved tag bounced
 

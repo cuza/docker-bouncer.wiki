@@ -38,11 +38,16 @@ Every label Bouncer sets starts with `dev.cuza.bouncer.` (reverse DNS, like Comp
 | `dev.cuza.bouncer.revision` | replicas | per-Service revision number, increasing from 1 |
 | `dev.cuza.bouncer.spec` | replicas | base64(gzip(JSON of the normalised `S-app` config)) |
 | `dev.cuza.bouncer.spec-hash` | replicas | first 16 hex digits of the SHA-256 of that JSON; the change detector |
-| `dev.cuza.bouncer.history` | replicas | base64(gzip(JSON list of the previous revisions, newest first, each `{revision, time, up_id, spec}` with the spec as plain JSON)), at most `history_max` entries and 64 KiB |
+| `dev.cuza.bouncer.history` | replicas | base64(gzip(JSON list of the previous revisions, newest first, each `{revision, time, up_id, spec, version}` with the spec as plain JSON)), at most `history_max` entries and 64 KiB |
 | `dev.cuza.bouncer.up-id` | replicas | ID of the `up`/`undo` run that created the revision (its UTC start time) |
 | `dev.cuza.bouncer.time` | replicas | when the revision was created (RFC 3339, UTC) |
 | `dev.cuza.bouncer.image` | replicas | the exact image the replicas' image reference named when the revision was made: `repo@sha256:…` or an image ID; part of the spec (see [Image pinning](#image-pinning)) |
+| `dev.cuza.bouncer.invocation` | replicas | base64(gzip(JSON)) of how the `up` or `undo` that made the revision loaded the project: compose files and project directory (absolute), project name, `--env-file` paths (absolute; never their contents), active profiles, the command (`up` or `undo`, plus the revision an undo restored) and the Bouncer version; what [`refresh`](Operations#refresh) replays |
+| `dev.cuza.bouncer.version` | replicas, lock | the Bouncer version that created the container (`dev` for a local build); informational, never compared |
+| `dev.cuza.bouncer.format` | replicas, lock | the storage format, `MAJOR.MINOR` (see [Storage format](#storage-format)) |
 | `dev.cuza.bouncer.lock-owner` | lock | `user@host pid N` of the run holding the lock |
+
+The version and format labels are never on the proxy: they would change its Compose config hash, and a CLI upgrade alone would recreate it.
 
 ## Revisions live in labels
 
@@ -56,7 +61,7 @@ The whole history is one gzip stream of plain JSON specs, so consecutive revisio
 
 Every replica of a revision carries the full record, so any running replica can answer `history` and `undo`, and nothing outside Docker needs backing up. The flip side: `down` deletes the history with the containers.
 
-Normalising removes what should not trigger a bounce: `ports:`, network aliases, `x-*` extensions, the replica count (`deploy.replicas`/`scale`), Bouncer's own revision labels, and every key loaded from an `env_file`. Every other field, including your labels and `dev.cuza.bouncer.image`, is part of the spec.
+Normalising removes what should not trigger a bounce: `ports:`, network aliases, `x-*` extensions, the replica count (`deploy.replicas`/`scale`), Bouncer's own bookkeeping labels (revision, invocation, version, format), and every key loaded from an `env_file`. Every other field, including your labels and `dev.cuza.bouncer.image`, is part of the spec.
 
 ### Image pinning
 
@@ -78,6 +83,21 @@ Two consequences:
 
 - Changing only a value inside an env file does not change the spec hash, so it does not trigger a bounce.
 - Values written directly under `environment:` (including ones interpolated from `.env` or the shell) are stored in the labels as they are. Keep secrets in `env_file`s.
+
+### The invocation
+
+`refresh` has no compose file or directory to go on, so every `up` and `undo` records on the replicas it creates how it loaded the project (`dev.cuza.bouncer.invocation`). An `up` that only scales records its own invocation on the replicas it adds (it is outside the spec, so no bounce). `refresh` reads it from the newest replica of the newest up-id and loads the project the same way, from any directory. Only paths are stored: env files are read again at each refresh, and variables the compose files took from the shell are not replayed (`refresh` warns about them). The label is bookkeeping, outside the spec, so an `up` from another directory never bounces. When the last revision of a Service came from `undo`, the recorded command is `undo`, and `refresh` holds the Service there until the next `up`.
+
+### Storage format
+
+Replicas and the lock carry a `MAJOR.MINOR` format for how Bouncer stores state (labels, spec, history and invocation encodings):
+
+- MINOR bumps for additive changes older CLIs can safely ignore (a new optional label or field); any minor works with any CLI of the same major, and a CLI meeting a newer minor warns once.
+- MAJOR bumps only when older CLIs would misread or corrupt state. A stack at a newer major makes `up` and `undo` refuse with exit 2 and `refresh` fail that project with exit 1; `ps`, `history`, `logs`, `ls`, `stop` and `down` work with a warning. `--ignore-format` turns the refusal into a warning.
+- A release that drops reading an old major raises the minimum readable major; stacks below it are refused the same way, with a message to `down` them with their own version first.
+- Every format bump comes with a migration step (a pure function over the stored specs, history and invocation) and its test. Every read of stored payloads runs through the chain, so `undo` restores old revisions; `docker bouncer migrate` re-bounces a stack once so its replicas carry the CLI's format. A stack without the label (from before formats were recorded) reads as 1.0 and is migrated by a relabelling bounce.
+
+The version label is informational: compatibility is decided by the format alone.
 
 ## The Envoy config
 

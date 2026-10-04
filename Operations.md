@@ -74,9 +74,9 @@ docker bouncer ls
 Every project on the host that has Services, one row per Service, read from container labels; no compose file is needed. Projects with only plain services are not listed: that is `docker compose ls`'s job.
 
 ```text
-PROJECT   SERVICE   REVISION   REPLICAS   STATUS      CONFIG FILES
-shop      api       4          2/2        converged   /srv/shop/compose.yaml
-shop      worker    2          0/1        stopped     /srv/shop/compose.yaml
+PROJECT   SERVICE   REVISION   REPLICAS   STATUS      VERSION   FORMAT   CONFIG FILES
+shop      api       4          2/2        converged   v0.3.0    1.0      /srv/shop/compose.yaml
+shop      worker    2          0/1        stopped     v0.3.0    1.0      /srv/shop/compose.yaml
 ```
 
 | Column | Meaning |
@@ -84,9 +84,11 @@ shop      worker    2          0/1        stopped     /srv/shop/compose.yaml
 | `REVISION` | highest revision among the Service's replicas |
 | `REPLICAS` | running replicas not marked `unhealthy` or `starting` by Docker / all replicas |
 | `STATUS` | `bouncing` if the project's lock container exists, else `drifted` if the replicas carry more than one spec, else `stopped` if no replica is running, else `converged` |
+| `VERSION` | the Bouncer version that created the newest replicas, or `-` before versions were recorded |
+| `FORMAT` | their storage format (see [How it works](How-it-works#storage-format)), or `-` |
 | `CONFIG FILES` | the compose files the project was created from (Compose's `com.docker.compose.project.config_files` label, comma separated), or `-` |
 
-A script can run `up` on every running project from `ls` alone, for example after a scheduled pull: skip `stopped` rows and pass the files with `-f`.
+For a scheduled pull-and-bounce, use [`refresh`](#refresh). Format mismatches get a warning line on stderr after the table, the same ones the other read-only commands show: a newer or unparseable format, or a stack to migrate (`project shop is at format none, this CLI writes 1.0; run docker bouncer migrate shop`).
 
 `bouncing` also shows for a lock left behind by a killed run.
 
@@ -97,12 +99,14 @@ docker bouncer history api
 ```
 
 ```text
-REVISION   TIME                   IMAGE                              UP-ID
-4 *        2026-10-03T12:30:00Z   registry/api:2.3 (5e1d0c2b9a77)    20261003T123000Z
-3          2026-10-03T12:20:00Z   registry/api:2.2 (0f3c8e61d4a2)    20261003T122000Z
-2          2026-10-03T12:10:00Z   registry/api:2.1 (9b27a4f0e5c3)    20261003T121000Z
-1          2026-10-03T12:00:00Z   registry/api:2.0 (77c1e9d03b58)    20261003T120000Z
+REVISION   TIME                   IMAGE                              UP-ID              VERSION
+4 *        2026-10-03T12:30:00Z   registry/api:2.3 (5e1d0c2b9a77)    20261003T123000Z   v0.3.0
+3          2026-10-03T12:20:00Z   registry/api:2.2 (0f3c8e61d4a2)    20261003T122000Z   v0.3.0
+2          2026-10-03T12:10:00Z   registry/api:2.1 (9b27a4f0e5c3)    20261003T121000Z   -
+1          2026-10-03T12:00:00Z   registry/api:2.0 (77c1e9d03b58)    20261003T120000Z   -
 ```
+
+VERSION is the Bouncer version that made the revision, `-` before versions were recorded.
 
 IMAGE is the image reference as written, plus, in parentheses, the start of the exact digest or image ID the revision was pinned to (see [How it works](How-it-works#image-pinning)). Revisions made before pinning show the reference alone.
 
@@ -133,6 +137,42 @@ Service api Revision 5 = copy of 3: the compose file still describes revision 4,
 The compose file is not changed. The next `up` sees that the running spec differs from the file and bounces forward again. To stay on the old version, change the file to match it.
 
 `undo` does not converge plain services or proxies and has no `--force-unlock`; if a lock left by a killed run blocks it, remove it with `docker rm <project>-bouncer-lock` once you are sure its owner is gone (`up --force-unlock` would take it over too, but then bounce to the file). See [Troubleshooting](Troubleshooting#bounce-in-progress-lock).
+
+## refresh
+
+```sh
+docker bouncer refresh [PROJECT…] [-a|--all] [--dry-run] [--pull never]
+```
+
+A Watchtower replacement for cron. For every project on the host with Bouncer replicas (as `ls` lists them), or the named ones (an unknown name exits 2), `refresh`:
+
+1. loads the project exactly as its last `up` did, from the [invocation](How-it-works#the-invocation) on the replicas of its newest up-id: same compose files, project directory, env files and profiles, whatever the current directory. Variables the compose files took from the shell are not replayed; it warns `values from the shell at the last up are not replayed; put them in an env file`;
+2. pulls, as `pull_policy: always`, every tagged image of the Services it converges, so a moved tag arrives; digest references are left alone, `pull_policy: never`/`build` is honoured, and `build:` services are not rebuilt (it says so). `--pull never` uses the local images;
+3. runs `up`'s code path on the project's Services: image pinning makes an unchanged image a no-op and a moved tag a health-gated, zero-downtime bounce.
+
+Plain services are only touched with `-a`: then they are converged as `docker compose up` does, so a plain service whose image changed is recreated (a brief restart). Without `-a`, plain services are never created, recreated or started, and proxies are left as they are.
+
+**Undo holds.** A Service whose current revision came from `undo` is not bounced: `Service api Held at revision 3 by undo; run docker bouncer up to resume`. The next `up` releases it.
+
+**Skips.** A project whose lock is held is skipped (`Skipped: bounce in progress by …`), never waited for or forced; the format is checked again once the lock is held, as for `up`. So is a project with no replica running, and one whose replicas predate invocations (`no invocation recorded; run docker bouncer up once`).
+
+**`--dry-run`** reports per Service what would change (`Would bounce: image registry/api:2 moved from … to …`, `Would be recreated with -a: …` for plain services) and changes nothing. Instead of pulling, it asks the registry for the tag's manifest digest (`docker manifest`-style, through the Docker daemon); with `--pull never` it compares the local images with the running ones.
+
+**Output.** Each project gets a `Project <name>` row (`Up to date`, `Pulled`, `Bouncing`, `Refreshed`, `Skipped: …`, `Failed: …`), with Bouncer's usual Service and replica rows during a bounce, then a summary such as `3 projects: 1 refreshed, 1 up to date, 1 skipped`. In `--progress json` every object has `project` (and `service` where relevant); the summary is the last object, with ID `Refresh` and an empty `project`.
+
+**Exit code.** Projects are refreshed one after another and a failure doesn't stop the others: `0` when every project was refreshed, up to date or skipped, `1` when one failed, `2` for a usage or config error.
+
+```sh
+*/15 * * * * docker bouncer refresh --progress plain --timestamps >> /var/log/bouncer-refresh.log 2>&1
+```
+
+## migrate
+
+```sh
+docker bouncer migrate [PROJECT…] [--dry-run]
+```
+
+Brings projects stored in an older [format](How-it-works#storage-format), or none, to this CLI's. Per project it takes the lock, runs the stored specs, history and invocation through the migration chain and stores the result, and re-bounces every Service from its current revision, with its exact image and no build or pull, so the new replicas carry the new format; the revision number and history stay. Plain services are left alone. A stopped project, or a Service with no running replica, is skipped with the reason (start it with `up`, then migrate). A project already at the CLI's format is `Up to date`, so running it again does nothing; a newer one is refused (no downgrades), as is one with a format label this CLI can't parse, or one below the minimum readable major. `--dry-run` lists the steps and the Services that would bounce. Projects from before invocations were recorded are loaded from the current directory and `-f`, like `up`. Exit codes as `refresh`. `--ignore-format` does not apply.
 
 ## logs, config, pull
 
