@@ -11,8 +11,10 @@ On `1` from a failed bounce the old version is still serving: old replicas are o
 ## A new release never becomes healthy
 
 ```text
-Service api Failed: demo-api-app-3 not healthy within bounce_health_timeout
+Service api Failed: new replica demo-api-app-3 never passed GET /health (expects 2xx) within 5m0s (last answer: HTTP 404)
 ```
+
+The message names Envoy's check (`GET` on `healthcheck.uri`, or `GET /` expecting a status below 500 when no `uri` is set), the `bounce_health_timeout`, and what the replica answered when Bouncer asked once more: `last answer: HTTP <code>`, `last try: <error>` (no answer, connection refused), `not running`, or `Docker healthcheck: unhealthy` (Envoy never got to check it).
 
 `up` removes every new replica that is not healthy and exits `1`; healthy new replicas and the remaining old ones keep serving. To find out why:
 
@@ -34,6 +36,27 @@ Service api Failed: demo-api-app-3 not healthy within bounce_health_timeout
    Each replica should show `health_flags::healthy` in every `port-<N>` cluster. `/failed_active_hc` means Envoy's check is failing.
 
 5. **Give it more time** if the app is just slow to start: raise `bounce_health_timeout` (default `300s`).
+
+## Rejected before anything runs
+
+These exit `2` and create nothing; see [Configuration](Configuration#rejected-settings):
+
+```text
+service "api": network_mode host cannot be set on a bouncer service (its proxy reaches the replicas over a network)
+service "worker": network_mode service:api points at api's proxy; bouncer services can't share namespaces or volumes
+service "api": replica names like myproject-api-app-1000 are 64 characters, over the 63-character DNS name limit; use a shorter project name (-p) or service name
+```
+
+- **Shared namespace or volumes.** `network_mode`, `ipc` or `pid: service:api` and `volumes_from: [api]` would join the proxy's container, not the app's. Share through a network (talk to `api:<port>`) or a named volume instead.
+- **Name too long.** Shorten the project name (`-p`, `name:` or the directory name) or the service name.
+
+## A build failed
+
+`up` builds `build:` services before taking the lock. A failed build prints the builder's error and exits `2`; nothing has changed. Fix the build and run `up` again, or `up --no-build` to run the images you already have.
+
+## Anonymous volumes start empty
+
+Every new replica gets new anonymous volumes (`- /data`, or a `VOLUME` in the image), and a drained replica's are removed with it. Data that must survive a bounce belongs in a named volume, see [Configuration](Configuration#volumes).
 
 ## Bounce in progress (lock)
 
@@ -83,6 +106,7 @@ Bouncer writes the replica list into the proxy and waits for Envoy to confirm it
 - **Only `x-bouncer` settings changed.** They are not part of the replica spec; they apply to the next bounce.
 - **Only `deploy.replicas` changed.** That scales without a bounce, by design.
 - **`up SERVICE` named a different Service.** Only named Services are bounced.
+- **The Service's profile is not active.** An `up` without `--profile` leaves a profiled Service alone.
 
 ## What the app sees: X-Forwarded-For and the client address
 

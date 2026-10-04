@@ -44,7 +44,7 @@ docker bouncer stop [SERVICE…] [-t/--timeout SECONDS]
 docker bouncer down
 ```
 
-`docker compose down` of the derived project, including orphaned containers. It prints a warning first because **revision history lives on the replicas and is deleted with them**; the next `up` starts again at revision 1. It does not take the lock.
+`docker compose down` of the derived project with every profile enabled, including orphaned containers. It prints a warning first because **revision history lives on the replicas and is deleted with them**; the next `up` starts again at revision 1. It does not take the lock.
 
 ## ps
 

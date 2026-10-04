@@ -49,7 +49,7 @@ deadline = max(container created, start of this run) + bounce_health_timeout
 to become healthy. If the deadline passes while it is not healthy, the bounce fails:
 
 1. every new replica that is not healthy is taken off Envoy's list, stopped and removed (healthy new ones stay);
-2. `up` (or `undo`) logs `<service>: <replica>: not healthy within bounce_health_timeout` and exits `1`.
+2. `up` (or `undo`) logs `<service>: new replica <replica> never passed GET <path> (expects …) within <timeout> (last answer: …)` and exits `1`.
 
 Old replicas drain only as new ones become happy, so the old version keeps serving. The deadline counts from the container's creation, not its last start, so a crash-looping replica cannot reset it; and it never ends before `start of this run + bounce_health_timeout`, so a run that resumes after a kill or a reboot gives every replica a full window.
 

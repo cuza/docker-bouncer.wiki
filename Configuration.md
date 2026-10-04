@@ -161,13 +161,46 @@ A Service runs a proxy plus several replicas, so settings that pin one container
 | `expose` ranges or `udp` | one TCP port per entry |
 | no `ports:` and no `expose:` | nothing to proxy |
 | a service named `<S>-app` next to a Service `S` | that name is reserved for the replicas |
+| `network_mode: host` or `none` on a Service | the proxy reaches its replicas over a Docker network |
+| `network_mode`, `ipc` or `pid` set to `service:<S>`, or `volumes_from: [<S>]` (or `service:<S>`), on any service, where `S` is a Service | `S` is the proxy now, not the app: `<svc>: network_mode service:web points at web's proxy; bouncer services can't share namespaces or volumes` |
+| a project and service name making replica names over 63 characters | see [Name length](#name-length) |
+
+These are checked across the whole project, inactive profiles included, and exit `2` before anything runs.
 
 Network aliases are allowed: they move to the proxy, so clients resolve them to Envoy, not to an individual replica.
+
+## Name length
+
+Replicas are named `<project>-<service>-app-<n>`, and Envoy finds them by that name through Docker's DNS, where a name is at most 63 characters. Bouncer allows four digits for `<n>` and rejects a project whose names could exceed that:
+
+```text
+service "a-long-service-name": replica names like myproject-a-long-service-name-app-1000 are 64 characters, over the 63-character DNS name limit; use a shorter project name (-p) or service name
+```
+
+The proxy (`<project>-<service>-1`) is always shorter, and the lock container (`<project>-bouncer-lock`) is never looked up by name.
+
+## Building images
+
+A Service (or plain service) with `build:` is built by `up` through Compose's own build, before the lock and before anything changes; a failed build exits `2`. Like `docker compose up --build`, `up` builds every time: an unchanged build is a cached no-op, and a changed `Dockerfile`, build context or build arg produces a new image.
+
+- Without `image:`, the image is named `<project>-<service>` after your service name, as Compose names it, never after the replicas' `<service>-app`.
+- Replicas run the built **image ID**, which is part of the spec. A rebuild that makes a different image is a new revision and bounces; one that makes the same image does not. `undo` restores the exact image of the old revision, as long as it has not been removed (`docker image prune` removes untagged images that no container uses).
+- Build services are never pulled. `up --pull always` passes `--pull` to the build, so base images are refreshed.
+- `up --no-build` skips building: the image must already exist. `--build` is accepted for `docker compose` compatibility.
+
+## Volumes
+
+Replicas get the service's `volumes:` as written. A **named volume** (`data:/var/lib/app`) is shared by every replica and survives bounces and `down`. An **anonymous volume** (`- /var/lib/app`, or a `VOLUME` in the image) is created per replica: each new replica starts with an empty one, and it is removed with its replica when that replica is drained. Use a named volume to persist data across bounces (and make sure the app tolerates several replicas sharing it).
+
+## Profiles
+
+A Service may have `profiles:`. `up --profile x` starts and bounces it; an `up` without that profile leaves it alone, neither starting nor bouncing it. `ps` and `stop` see its proxy and replicas whether or not the profile is active, and `down` removes every service of the project, active profile or not, like `docker compose down` with every profile enabled.
 
 ## Pulling images
 
 `up` pulls every image it needs before taking the lock, so a slow or failing pull never leaves a bounce half done. Compose itself is then told never to pull.
 
+- Services with `build:` are built instead, see [Building images](#building-images).
 - Without `--pull`, each service's `pull_policy` decides: `always` pulls, `never` and `build` skip, and anything else (`missing`, the default, or `daily`/`weekly`/`every_<duration>`) pulls only when the image is not present locally.
 - `up --pull always|missing|never` overrides every service's policy for that run.
 - The proxy image is pulled when missing (unless `--pull never`), because the proxy and the lock container are created from it.
@@ -184,6 +217,7 @@ Network aliases are allowed: they move to the proxy, so clients resolve them to 
 
 A Service bounces when the spec hash of its replica config differs from the `dev.cuza.bouncer.spec-hash` label of the running replicas. The spec is the service minus `ports:`, network aliases, `x-bouncer`, the replica count and Bouncer's own labels. So:
 
+- a rebuilt image with a different ID (see [Building images](#building-images));
 - a new image, command, environment variable, volume, label, healthcheck, resource limit and so on triggers a bounce;
 - changing `deploy.replicas` scales without one;
 - changing `x-bouncer` settings alone does not bounce (they take effect on the next bounce); `healthcheck.uri` is applied to the running proxy in place on the next `up`; changes that alter the proxy's own definition, such as `ports` or `proxy_image`, recreate the proxy instead (see [Troubleshooting](Troubleshooting#proxy-definition-changed));
