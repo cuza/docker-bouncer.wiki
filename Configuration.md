@@ -138,6 +138,7 @@ A Service needs at least one port, from `ports:`, `expose:` or both. The proxy t
 - `expose:` entries are single ports, `"8001"` or `"8001/tcp"`. Ranges and `udp` are rejected.
 - Two published ports with the same target share one Envoy listener and cluster. Two Services may use the same container port: each has its own proxy.
 - The **first** port (the first `ports:` entry, else the first `expose:` entry) is the one Envoy health-checks on and the one `drain_method: http` calls go to.
+- Envoy listens dual-stack (`::`, IPv4 included), so on a network with `enable_ipv6: true` clients reach the proxy over IPv6 too. On an IPv4-only network it listens the same way; only on a host whose kernel has IPv6 off entirely (`ipv6.disable=1`) does it fall back to IPv4 only.
 - Envoy's admin interface listens on `127.0.0.1:9901` inside the proxy. If a Service uses container port `9901`, admin moves to `19901`; if it uses both, that is a configuration error.
 
 ```yaml
@@ -162,16 +163,18 @@ A Service runs a proxy plus several replicas, so settings that pin one container
 |---|---|
 | `container_name` | it runs several replicas |
 | `mac_address` (service level) | the proxy and every replica would share it |
-| `networks.<net>.ipv4_address`, `ipv6_address`, `mac_address` | same |
+| `networks.<net>.ipv4_address`, `ipv6_address`, `mac_address`, `link_local_ips` | same |
 | any `x-bouncer` key not listed above | catches typos |
 | `healthcheck.mode` other than `http` | only HTTP health checks exist |
 | `ports` with `protocol: udp`, `app_protocol` other than `http` | only HTTP over TCP is proxied |
 | `expose` ranges or `udp` | one TCP port per entry |
-| no `ports:` and no `expose:` | nothing to proxy |
+| a `pre_start` hook with `per_replica: true` | Compose does not support it yet and rejects it the same way |
+| no `ports:` and no `expose:` | nothing to proxy (a Service whose only port is rejected gets that port's error alone) |
 | a service named `<S>-app` next to a Service `S` | that name is reserved for the replicas |
-| `network_mode: host` or `none` on a Service | the proxy reaches its replicas over a Docker network |
+| `network_mode: host`, `none`, `container:<name>` or `service:<name>` on a Service | the proxy reaches its replicas over a Docker network |
 | `network_mode`, `ipc` or `pid` set to `service:<S>`, or `volumes_from: [<S>]` (or `service:<S>`), on any service, where `S` is a Service | `S` is the proxy now, not the app: `<svc>: network_mode service:web points at web's proxy; bouncer services can't share namespaces or volumes` |
 | a project and service name making replica names over 63 characters | see [Name length](#name-length) |
+| a label starting with `dev.cuza.bouncer.` on any service, Bouncer Service or plain | Bouncer finds its proxies and replicas by those labels: a plain service carrying them would be taken for a replica, drained and removed |
 
 These are checked across the whole project, inactive profiles included, and exit `2` before anything runs.
 
@@ -193,6 +196,7 @@ A Service (or plain service) with `build:` is built by `up` through Compose's ow
 
 - Without `image:`, the image is named `<project>-<service>` after your service name, as Compose names it, never after the replicas' `<service>-app`.
 - Replicas run the image by its name, and the built **image ID** is part of the spec, in the `dev.cuza.bouncer.image` label (see [What triggers a bounce](#what-triggers-a-bounce)). A rebuild that makes a different image is a new revision and bounces; one that makes the same image does not. `undo` runs the exact image of the old revision, by its ID, as long as it has not been removed (`docker image prune` removes untagged images that no container uses); otherwise it fails naming the missing image and the revision.
+- With BuildKit (the buildx plugin) and the containerd image store, every build gets a new image ID, because its provenance attestation changes. Bouncer compares the image manifest instead: a rebuild holding the manifest the running replicas run keeps their pin and does not bounce.
 - Build services are never pulled. `up --pull always` passes `--pull` to the build, so base images are refreshed.
 - `up --no-build` skips building: the image must already exist. `--build` is accepted for `docker compose` compatibility.
 
@@ -213,13 +217,20 @@ A Service may have `profiles:`. `up --profile x` starts and bounces it; an `up` 
 - `up --pull always|missing|never` overrides every service's policy for that run.
 - The proxy image is pulled when missing (unless `--pull never`), because the proxy and the lock container are created from it.
 - `docker bouncer pull [SERVICE…]` pulls every selected image, plus the proxy image, unconditionally, and changes nothing else.
+- With `platform:` a service's image counts as present only when it is held for that platform (OS, architecture and variant when given): a tag held locally for another platform only is pulled.
 - A pull error exits `2`; nothing has changed.
 
 `undo` also pulls the images of the revisions it restores, before taking the lock, using each service's `pull_policy`.
 
+## Providers
+
+A `provider:` service's variables reach the replicas of a Service that depends on it. Providers run on each bounce step that creates replicas, besides the run of `up`'s plain convergence; see [Operations](Operations#providers).
+
 ## Replica count
 
 `N` is the service's `deploy.replicas` (or `scale:`), default `1`. The replica count is not part of a revision's spec, so changing only `deploy.replicas` scales without a bounce: scaling up adds replicas of the current revision next to the existing ones, and scaling down drains the surplus with the configured drain method. No new revision is created.
+
+`deploy.replicas: 0` removes every replica, and with them the Service's revision history, which lives on the replicas' labels: `up` warns `Scaling to 0 replicas: history lives on the replicas and is lost at 0`. See [Operations](Operations#scaling-to-zero).
 
 ## What triggers a bounce
 

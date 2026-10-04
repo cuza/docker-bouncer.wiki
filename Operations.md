@@ -230,6 +230,25 @@ bounce in progress by alice@host pid 4242 since 2026-10-03T12:00:00Z (use --forc
 
 `stop` and `down` do not take the lock; avoid running them during a bounce.
 
+## pre_start hooks
+
+A Service's `pre_start` hooks run as they would under Compose for a recreated service: once, before the first replica of a new revision starts.
+
+- On the **first `up`**, with no replica running, Compose runs them itself.
+- On a **bounce** (from `up`, `undo`, `refresh` or `migrate`), the old replicas keep running, and Compose only runs hooks when none does, so Bouncer runs them: it creates the new replica, then each hook in order, in a container made by Compose from the hook's spec (`<project>-<service>-app-pre_start-<n>`) that shares the new replica's volumes, then starts the replica. A scale-up within the same revision runs no hooks.
+- A hook that **exits non-zero** fails the bounce with its exit code and its last 20 lines of output (`api-app pre_start[0]: exited with 3:` followed by the output), removes the replicas it created, with their anonymous volumes, and leaves the old ones serving; `up` exits `1`.
+- The hook's container is always removed, whether the hook succeeds, fails or the run is interrupted (Ctrl-C stops a running hook); the volumes it shares with the replica are left alone.
+- Hooks do not get the Service's network aliases, as the replicas do not: the aliases resolve to the proxy only.
+- On `undo` and `migrate`, a hook that inherited the service's image runs the revision's exact image.
+
+## Providers
+
+A `provider:` service's injected variables (`<PROVIDER>_<KEY>`, or raw keys) reach the replicas of a Service that `depends_on` it, as they reach a plain dependent. `up` runs a provider when it converges plain services, as `docker compose up` does, and again on each bounce step that creates replicas of a Service depending on it (Compose injects the values only into the replicas created alongside the provider run). A bounce in several steps runs the provider several times; `pre_start` hooks and starting replicas do not run it. The values are not part of the spec, so a provider returning new values does not bounce a Service by itself; they apply to the replicas created by its next bounce.
+
+## Scaling to zero
+
+`deploy.replicas: 0` drains and removes every replica. A Service's revision history lives in its replicas' labels, so it goes with them: `up` warns `Scaling to 0 replicas: history lives on the replicas and is lost at 0`. The next `up` with replicas starts again at revision 1, and `history` and `undo` have nothing older. To pause a Service and keep its history, use `docker bouncer stop` instead.
+
 ## Reboots and restart policies
 
 After a host or Docker restart, Docker restarts containers according to their restart policy:

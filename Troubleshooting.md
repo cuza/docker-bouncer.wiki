@@ -50,6 +50,8 @@ service "api": replica names like myproject-api-app-1000 are 64 characters, over
 ```
 
 - **Shared namespace or volumes.** `network_mode`, `ipc` or `pid: service:api` and `volumes_from: [api]` would join the proxy's container, not the app's. Share through a network (talk to `api:<port>`) or a named volume instead.
+- **Bouncer's labels.** A label starting with `dev.cuza.bouncer.` on any service is rejected: Bouncer finds proxies and replicas by those labels. Rename the label.
+- **`network_mode: container:<name>`, `service:<name>` or `link_local_ips` on a Service.** The proxy cannot reach replicas inside another container's or service's network, and every replica would claim the same link-local address. Attach the Service to a network instead.
 - **Name too long.** Shorten the project name (`-p`, `name:` or the directory name) or the service name.
 
 ## A build failed
@@ -82,7 +84,7 @@ Ctrl-C and SIGTERM release the lock; a second Ctrl-C kills the process and may l
 Service api Proxy definition changed: recreating (interrupts traffic briefly)
 ```
 
-Something the proxy is built from changed: `proxy_image`, `ports:`, `expose:`, the service name, networks or aliases, `logging`, or a new docker-bouncer version renders a different Envoy bootstrap or seed. Health check settings such as `x-bouncer.healthcheck.uri` are not part of the proxy's definition: they are written to the running proxy's cluster file and Envoy reloads them in place (`Proxy config updated`), see [How it works](How-it-works#the-envoy-config). Upgrading to the docker-bouncer version that introduced this recreates each proxy one last time, because the seed changed shape. Likewise, upgrading to the version that passes WebSocket upgrades recreates each proxy once, because its bootstrap gained `upgrade_configs` and `stream_idle_timeout`, and changing [`upgrade_types`](Configuration#upgrade_types) recreates it too. Compose recreates the proxy container before the bounce, so the Service is unreachable for the seconds Envoy takes to start and the replicas take to pass their first health check. Nothing else is lost: the replicas keep running and the new proxy's list is rebuilt by the same run. Make such changes in a quiet moment.
+Something the proxy is built from changed: `proxy_image`, `ports:`, `expose:`, the service name, networks or aliases, `logging`, or a new docker-bouncer version renders a different Envoy bootstrap or seed. Health check settings such as `x-bouncer.healthcheck.uri` are not part of the proxy's definition: they are written to the running proxy's cluster file and Envoy reloads them in place (`Proxy config updated`), see [How it works](How-it-works#the-envoy-config). Upgrading to the docker-bouncer version that introduced this recreates each proxy one last time, because the seed changed shape. Upgrading to the version whose proxy listens on IPv6 as well recreates each proxy once too, because its bootstrap and entrypoint changed. Likewise, upgrading to the version that passes WebSocket upgrades recreates each proxy once, because its bootstrap gained `upgrade_configs` and `stream_idle_timeout`, and changing [`upgrade_types`](Configuration#upgrade_types) recreates it too. Compose recreates the proxy container before the bounce, so the Service is unreachable for the seconds Envoy takes to start and the replicas take to pass their first health check. Nothing else is lost: the replicas keep running and the new proxy's list is rebuilt by the same run. Make such changes in a quiet moment.
 
 ## Port collisions
 
@@ -140,7 +142,7 @@ An `up` with an unchanged compose file bounced because the image reference now n
 
 Upgrading to the docker-bouncer version that added the `dev.cuza.bouncer.image` label bounces every Service once, even with no image change, because its spec gains the label.
 
-Known gap: with the buildx builder and Docker's containerd image store, an unchanged rebuild can produce a new image ID (BuildKit attestations), so a `build:` Service bounces on every `up`. Use `up --no-build` when nothing changed until this is fixed.
+With the buildx builder and Docker's containerd image store, an unchanged rebuild gets a new image ID (BuildKit's provenance attestation changes), but not a new image manifest; Bouncer compares the manifest, so it does not bounce. One gap remains there: as soon as a rebuild moves the tag, the store drops the previous image, even while a replica still runs it, so `undo` of a `build:` Service fails with `revision N ran image sha256:… which is no longer local`. Give builds a versioned `image:` tag (`image: registry/app:${VERSION}`) to keep earlier builds around for `undo`. Likewise, after an unchanged rebuild the replicas keep the previous image ID; the next bounce pins the new one, and once no container uses the previous image a prune can remove it, so an `undo` to that revision fails with the same "no longer local; build or pull it again" error.
 
 ## WebSockets and other upgrades
 
