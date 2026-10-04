@@ -71,13 +71,22 @@ Roles compare each replica with the compose file, so after an `undo` the running
 docker bouncer ls
 ```
 
-Every project on the host that has Services, read from container labels; no compose file is needed.
+Every project on the host that has Services, one row per Service, read from container labels; no compose file is needed. Projects with only plain services are not listed: that is `docker compose ls`'s job.
+
+```text
+PROJECT   SERVICE   REVISION   REPLICAS   STATUS      CONFIG FILES
+shop      api       4          2/2        converged   /srv/shop/compose.yaml
+shop      worker    2          0/1        stopped     /srv/shop/compose.yaml
+```
 
 | Column | Meaning |
 |---|---|
 | `REVISION` | highest revision among the Service's replicas |
 | `REPLICAS` | running replicas not marked `unhealthy` or `starting` by Docker / all replicas |
-| `STATUS` | `bouncing` if the project's lock container exists, else `drifted` if the replicas carry more than one spec, else `converged` |
+| `STATUS` | `bouncing` if the project's lock container exists, else `drifted` if the replicas carry more than one spec, else `stopped` if no replica is running, else `converged` |
+| `CONFIG FILES` | the compose files the project was created from (Compose's `com.docker.compose.project.config_files` label, comma separated), or `-` |
+
+A script can run `up` on every running project from `ls` alone, for example after a scheduled pull: skip `stopped` rows and pass the files with `-f`.
 
 `bouncing` also shows for a lock left behind by a killed run.
 
@@ -88,12 +97,14 @@ docker bouncer history api
 ```
 
 ```text
-REVISION   TIME                   IMAGE                UP-ID
-4 *        2026-10-03T12:30:00Z   registry/api:2.3     20261003T123000Z
-3          2026-10-03T12:20:00Z   registry/api:2.2     20261003T122000Z
-2          2026-10-03T12:10:00Z   registry/api:2.1     20261003T121000Z
-1          2026-10-03T12:00:00Z   registry/api:2.0     20261003T120000Z
+REVISION   TIME                   IMAGE                              UP-ID
+4 *        2026-10-03T12:30:00Z   registry/api:2.3 (5e1d0c2b9a77)    20261003T123000Z
+3          2026-10-03T12:20:00Z   registry/api:2.2 (0f3c8e61d4a2)    20261003T122000Z
+2          2026-10-03T12:10:00Z   registry/api:2.1 (9b27a4f0e5c3)    20261003T121000Z
+1          2026-10-03T12:00:00Z   registry/api:2.0 (77c1e9d03b58)    20261003T120000Z
 ```
+
+IMAGE is the image reference as written, plus, in parentheses, the start of the exact digest or image ID the revision was pinned to (see [How it works](How-it-works#image-pinning)). Revisions made before pinning show the reference alone.
 
 The current revision (marked `*`) and up to `history_max` (default 100) earlier ones, newest first, read from the labels of a running replica. The history label is capped at 64 KiB; services with large specs may keep fewer (see [history_max](Configuration#history_max)). Without a running replica there is no history to show.
 
@@ -110,7 +121,7 @@ Bounces back to a stored revision. The restored config becomes a **new** revisio
 - **`--to-revision N`** picks a stored revision; it must be in the history (by default the last 100) and not the current one. Default: the previous revision.
 - **Env files are re-read now.** Revisions store `env_file` paths, never their values, so the restored replicas get the files' current contents (current secrets). A required env file that no longer exists fails the undo.
 - **The replica count is the file's current `deploy.replicas`**, and the bounce uses the Service's current `x-bouncer` settings.
-- Images of the restored revision are pulled (when missing) before the lock is taken.
+- **The restored revision runs its exact image**, the one recorded in its `dev.cuza.bouncer.image` label, not whatever its tag names now: a `repo@sha256:…` is pulled (when missing) before the lock is taken; an image ID (a built or locally tagged image) cannot be pulled and must still be on the host, otherwise undo fails naming the missing image and the revision. The restored replicas show that digest or ID as their image in `ps`. Revisions made before pinning run their image reference, as before.
 - If another run changed the history between choosing the target and taking the lock, undo stops with `revisions changed while undo started; run it again`.
 
 Before the bounce it shows, per Service, a warning such as:

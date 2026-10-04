@@ -21,6 +21,7 @@ services:
       drain_method: envoy
       drain_method_params: { delay: 95s }
       history_max: 100
+      upgrade_types: [tailscale-control-protocol]
 
   worker:
     image: registry/worker:1.4
@@ -50,6 +51,7 @@ All problems in a service's block are collected and reported together. Any confi
 | `drain_method_params.stop_draining` | HTTP call | none | optional |
 | `history_max` | integer | `100` | `0`..`1000` |
 | `proxy_image` | string | `envoyproxy/envoy:v1.39.1` | not validated; see below |
+| `upgrade_types` | list of strings | none (`websocket` is always allowed) | each one `Upgrade` header token: not empty, no spaces or commas |
 
 Durations use Go syntax: `500ms`, `95s`, `5m`, `1h30m`. A bare number such as `60` is rejected.
 
@@ -122,6 +124,12 @@ The history label is also capped at 64 KiB. Typical revisions are tiny (100 that
 
 The Envoy image for this Service's proxy. The default is pinned. A replacement must be based on the official Ubuntu-based `envoyproxy/envoy` image: the proxy's entrypoint, health check and Bouncer's admin calls run `bash` (with `/dev/tcp`), `cat`, `grep`, `mv`, `mkdir` and `printf` inside it, so distroless variants do not work. The lock container is created from the proxy image of the first Service in name order.
 
+### upgrade_types
+
+HTTP upgrades the proxy passes through to the replicas, besides `websocket`, which always passes. Envoy answers `403` to an `Upgrade` request of any type not listed. Values are matched without case (they are lowercased) and duplicates are dropped. For example, Tailscale's control protocol needs `upgrade_types: [tailscale-control-protocol]`.
+
+An upgraded connection (a WebSocket) has no idle timeout at the proxy, as plain requests have no route timeout: the app's own timeouts govern. Changing `upgrade_types` changes the proxy's definition, so the next `up` recreates the proxy (see [Troubleshooting](Troubleshooting#proxy-definition-changed)).
+
 ## Ports and expose
 
 A Service needs at least one port, from `ports:`, `expose:` or both. The proxy takes them over: it publishes the `ports:` and exposes the `expose:` entries, and listens with Envoy on each distinct container (target) port. Replicas get no published ports; they keep `expose:`.
@@ -184,7 +192,7 @@ The proxy (`<project>-<service>-1`) is always shorter, and the lock container (`
 A Service (or plain service) with `build:` is built by `up` through Compose's own build, before the lock and before anything changes; a failed build exits `2`. Like `docker compose up --build`, `up` builds every time: an unchanged build is a cached no-op, and a changed `Dockerfile`, build context or build arg produces a new image.
 
 - Without `image:`, the image is named `<project>-<service>` after your service name, as Compose names it, never after the replicas' `<service>-app`.
-- Replicas run the built **image ID**, which is part of the spec. A rebuild that makes a different image is a new revision and bounces; one that makes the same image does not. `undo` restores the exact image of the old revision, as long as it has not been removed (`docker image prune` removes untagged images that no container uses).
+- Replicas run the image by its name, and the built **image ID** is part of the spec, in the `dev.cuza.bouncer.image` label (see [What triggers a bounce](#what-triggers-a-bounce)). A rebuild that makes a different image is a new revision and bounces; one that makes the same image does not. `undo` runs the exact image of the old revision, by its ID, as long as it has not been removed (`docker image prune` removes untagged images that no container uses); otherwise it fails naming the missing image and the revision.
 - Build services are never pulled. `up --pull always` passes `--pull` to the build, so base images are refreshed.
 - `up --no-build` skips building: the image must already exist. `--build` is accepted for `docker compose` compatibility.
 
@@ -218,6 +226,7 @@ A Service may have `profiles:`. `up --profile x` starts and bounces it; an `up` 
 A Service bounces when the spec hash of its replica config differs from the `dev.cuza.bouncer.spec-hash` label of the running replicas. The spec is the service minus `ports:`, network aliases, `x-bouncer`, the replica count and Bouncer's own labels. So:
 
 - a rebuilt image with a different ID (see [Building images](#building-images));
+- an image reference that now names another image, such as a tag moved by a pull: each revision records the exact image its reference named, in the `dev.cuza.bouncer.image` label: `repo@sha256:…` when the local image has a digest for the reference's repository, otherwise the image ID (built or only tagged locally images); a reference that already has `@sha256:…` is exact as written. The replicas still run the reference as written;
 - a new image, command, environment variable, volume, label, healthcheck, resource limit and so on triggers a bounce;
 - changing `deploy.replicas` scales without one;
 - changing `x-bouncer` settings alone does not bounce (they take effect on the next bounce); `healthcheck.uri` is applied to the running proxy in place on the next `up`; changes that alter the proxy's own definition, such as `ports` or `proxy_image`, recreate the proxy instead (see [Troubleshooting](Troubleshooting#proxy-definition-changed));

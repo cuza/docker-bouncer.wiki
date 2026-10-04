@@ -41,6 +41,7 @@ Every label Bouncer sets starts with `dev.cuza.bouncer.` (reverse DNS, like Comp
 | `dev.cuza.bouncer.history` | replicas | base64(gzip(JSON list of the previous revisions, newest first, each `{revision, time, up_id, spec}` with the spec as plain JSON)), at most `history_max` entries and 64 KiB |
 | `dev.cuza.bouncer.up-id` | replicas | ID of the `up`/`undo` run that created the revision (its UTC start time) |
 | `dev.cuza.bouncer.time` | replicas | when the revision was created (RFC 3339, UTC) |
+| `dev.cuza.bouncer.image` | replicas | the exact image the replicas' image reference named when the revision was made: `repo@sha256:…` or an image ID; part of the spec (see [Image pinning](#image-pinning)) |
 | `dev.cuza.bouncer.lock-owner` | lock | `user@host pid N` of the run holding the lock |
 
 ## Revisions live in labels
@@ -55,7 +56,19 @@ The whole history is one gzip stream of plain JSON specs, so consecutive revisio
 
 Every replica of a revision carries the full record, so any running replica can answer `history` and `undo`, and nothing outside Docker needs backing up. The flip side: `down` deletes the history with the containers.
 
-Normalising removes what should not trigger a bounce: `ports:`, network aliases, `x-*` extensions, the replica count (`deploy.replicas`/`scale`), Bouncer's own revision labels, and every key loaded from an `env_file`. Every other field, including your labels, is part of the spec.
+Normalising removes what should not trigger a bounce: `ports:`, network aliases, `x-*` extensions, the replica count (`deploy.replicas`/`scale`), Bouncer's own revision labels, and every key loaded from an `env_file`. Every other field, including your labels and `dev.cuza.bouncer.image`, is part of the spec.
+
+### Image pinning
+
+A tag such as `:latest` can name a new image without the compose file changing, and a rebuild makes a new image under the same `<project>-<service>` name. So before hashing, `up` resolves the replicas' image reference against the local image and records the exact image in the `dev.cuza.bouncer.image` label:
+
+- `repo@sha256:<digest>` when the local image has a registry digest for the reference's repository (it was pulled from there, so it can be pulled again by digest);
+- otherwise the image ID (`sha256:…`): a built image, or one only tagged locally;
+- a reference that already carries `@sha256:…` is exact as written.
+
+The replicas keep the image reference as you wrote it (`registry/app:v1`, `<project>-<service>`), so `docker ps`, `docker bouncer ps` and `history` stay readable; `history` adds the short digest or ID, as in `registry/app:v1 (1a2b3c4d5e6f)`. A moved tag or a rebuild with a new ID changes the label, so the spec hash, so the Service bounces; the same image is a no-op. `undo` runs a restored revision's exact image (see [Operations](Operations#undo)). `ps` resolves the file's image the same way to compare it with the running replicas.
+
+Upgrading to the docker-bouncer version that added this label bounces every Service once on its next `up`, since its spec gains the label, even though the image is unchanged.
 
 ### Env files and secrets
 
@@ -85,6 +98,8 @@ Listener and route settings:
 | `validate_clusters` | `false` | routes may name clusters before the cluster file defines them |
 | `use_remote_address`, `xff_num_trusted_hops` | `true`, `1` | the caller's address is appended to `X-Forwarded-For`; an incoming `X-Forwarded-Proto` is kept (see [Troubleshooting](Troubleshooting#what-the-app-sees-x-forwarded-for-and-the-client-address)) |
 | `preserve_external_request_id` | `true` | an incoming `x-request-id` is kept |
+| `upgrade_configs` | `websocket` plus [`upgrade_types`](Configuration#upgrade_types) | WebSocket and listed upgrades pass; Envoy answers `403` to any other `Upgrade` request |
+| `stream_idle_timeout` | `0s` (none) | an idle upgraded connection (a quiet WebSocket) is not cut after Envoy's default 5 minutes; the app's own timeouts govern, as with the route `timeout` |
 
 Cluster settings (one cluster per container port):
 

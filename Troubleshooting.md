@@ -80,7 +80,7 @@ Ctrl-C and SIGTERM release the lock; a second Ctrl-C kills the process and may l
 Service api Proxy definition changed: recreating (interrupts traffic briefly)
 ```
 
-Something the proxy is built from changed: `proxy_image`, `ports:`, `expose:`, the service name, networks or aliases, `logging`, or a new docker-bouncer version renders a different Envoy bootstrap or seed. Health check settings such as `x-bouncer.healthcheck.uri` are not part of the proxy's definition: they are written to the running proxy's cluster file and Envoy reloads them in place (`Proxy config updated`), see [How it works](How-it-works#the-envoy-config). Upgrading to the docker-bouncer version that introduced this recreates each proxy one last time, because the seed changed shape. Compose recreates the proxy container before the bounce, so the Service is unreachable for the seconds Envoy takes to start and the replicas take to pass their first health check. Nothing else is lost: the replicas keep running and the new proxy's list is rebuilt by the same run. Make such changes in a quiet moment.
+Something the proxy is built from changed: `proxy_image`, `ports:`, `expose:`, the service name, networks or aliases, `logging`, or a new docker-bouncer version renders a different Envoy bootstrap or seed. Health check settings such as `x-bouncer.healthcheck.uri` are not part of the proxy's definition: they are written to the running proxy's cluster file and Envoy reloads them in place (`Proxy config updated`), see [How it works](How-it-works#the-envoy-config). Upgrading to the docker-bouncer version that introduced this recreates each proxy one last time, because the seed changed shape. Likewise, upgrading to the version that passes WebSocket upgrades recreates each proxy once, because its bootstrap gained `upgrade_configs` and `stream_idle_timeout`, and changing [`upgrade_types`](Configuration#upgrade_types) recreates it too. Compose recreates the proxy container before the bounce, so the Service is unreachable for the seconds Envoy takes to start and the replicas take to pass their first health check. Nothing else is lost: the replicas keep running and the new proxy's list is rebuilt by the same run. Make such changes in a quiet moment.
 
 ## Port collisions
 
@@ -99,6 +99,20 @@ envoy did not apply the cluster update for api within 10s
 Bouncer writes the replica list into the proxy and waits for Envoy to confirm it. If Envoy rejects it or does not apply it within 10 seconds, the bounce stops before draining anything and `up` exits `1`. Look at `docker bouncer logs api --proxy`. A custom `proxy_image` that is not the official Ubuntu-based Envoy image is the usual cause.
 
 `proxy not ready` means the proxy's admin interface did not answer within a minute of the run starting; check the proxy logs and that the container is running.
+
+## A moved tag bounced
+
+An `up` with an unchanged compose file bounced because the image reference now names another image: a pull moved the tag (`:latest`, `:1`), or a rebuild made a new image ID. Each revision records the exact image (see [How it works](How-it-works#image-pinning)), so this is a new revision, and `undo` goes back to the previous image. To stay on one image, pin it in the file with `@sha256:…`.
+
+Upgrading to the docker-bouncer version that added the `dev.cuza.bouncer.image` label bounces every Service once, even with no image change, because its spec gains the label.
+
+Known gap: with the buildx builder and Docker's containerd image store, an unchanged rebuild can produce a new image ID (BuildKit attestations), so a `build:` Service bounces on every `up`. Use `up --no-build` when nothing changed until this is fixed.
+
+## WebSockets and other upgrades
+
+- **`403` on an `Upgrade` request.** Envoy passes WebSocket and the types listed in [`upgrade_types`](Configuration#upgrade_types) only; add the protocol's `Upgrade` token there.
+- **Idle WebSockets.** The proxy sets no idle timeout on upgraded connections, so a quiet WebSocket stays open until the app, the client or something in front (a load balancer, a TLS proxy) closes it. If they drop after a fixed idle time, look at those timeouts, or send pings.
+- **During a bounce**, a WebSocket stays on the replica that accepted it until that replica stops; draining waits for `drain_method_params.delay`, then the replica is stopped and its connections close. Clients should reconnect.
 
 ## A change did not trigger a bounce
 
